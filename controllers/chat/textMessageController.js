@@ -17,11 +17,12 @@ const { isTransientOutboundFailure } = require('../../services/chat/outbound/out
 const { safeWhatsappInstanceMeta } = require('../../services/chat/presentation/chatDto')
 const { normalizeClientTempId, clientTempIdDedupeKey, isMissingMensagemColumnError, isGenericMissingColumnError, isClientTempIdUniqueViolation, buildClientTempIdDedupResponse } = require('../../services/chat/outbound/idempotencyHelpers')
 const { normalizeLinkPayload } = require('../../services/chat/outbound/messageNormalizers')
+const { normalizarReplyMeta, resolverIdDaCitacao } = require('../../services/chat/outbound/outboundReply')
 const { resolveTelefoneFromLidSiblingConversation, resolveConversationWhatsappInstance, resolveConversationProvider } = require('../../services/chat/identity/conversationAddressService')
 const { emitirConversaAtualizada, emitirEventoEmpresaConversa } = require('../../services/chat/realtime/chatRealtimeGateway')
 const { assertPodeEnviarMensagem } = require('../../services/chat/access/conversationPolicy')
 const { textoParaEnvioWhatsapp, getUsuarioParaEnvioCliente, enrichMensagemComAutorUsuario } = require('../../services/chat/presentation/messageAuthorEnrichment')
-const { loadWhatsappInstanceMetaMap, resolveUltraMsgReplyMessageId } = require('../../services/chat/read/conversationLookups')
+const { loadWhatsappInstanceMetaMap } = require('../../services/chat/read/conversationLookups')
 const { deduplicationMap: _clientTempIdDeduplicationMap, findMensagemByClientTempId, isDbDedupeUnavailable, markDbDedupeUnavailable } = require('../../services/chat/outbound/idempotencyService')
 const { aplicarAguardandoClienteNoPayload, anexarAssumirNoPayloadLista, recalcularEMesclarModoSimples } = require('../../services/chat/outbound/modoSimplesOutbound')
 const { textoExcedeLimiteDisparo } = require('../../helpers/mensagemDisparadaClassificacao')
@@ -183,24 +184,10 @@ exports.enviarMensagemChat = async (req, res) => {
     }
     if (whatsappInstanceId) basePayload.whatsapp_instance_id = whatsappInstanceId
     if (clientTempId && !isDbDedupeUnavailable()) basePayload.client_temp_id = clientTempId
-    const payloadWithReply =
-      reply_meta && typeof reply_meta === 'object'
-        ? {
-            ...basePayload,
-            reply_meta: {
-              name: String(reply_meta.name || '').slice(0, 80),
-              snippet: String(reply_meta.snippet || '').slice(0, 180),
-              ts: Number(reply_meta.ts || Date.now()),
-              replyToId: reply_meta.replyToId != null ? String(reply_meta.replyToId) : undefined,
-              ...(reply_meta.thumb
-                ? { thumb: String(reply_meta.thumb).slice(0, 500) }
-                : {}),
-              ...(reply_meta.reply_kind
-                ? { reply_kind: String(reply_meta.reply_kind).slice(0, 24) }
-                : {}),
-            },
-          }
-        : basePayload
+    const replyMetaNormalizado = normalizarReplyMeta(reply_meta)
+    const payloadWithReply = replyMetaNormalizado
+      ? { ...basePayload, reply_meta: replyMetaNormalizado }
+      : basePayload
 
     let msg = null
     let errMsg = null
@@ -364,16 +351,9 @@ exports.enviarMensagemChat = async (req, res) => {
       } catch (_) {}
 
       // Resolve o whatsapp_id real da mensagem citada para enviar reply nativo ao WhatsApp (UltraMsg: body.msgId)
-      let replyMessageId = null
-      if (reply_meta?.replyToId != null) {
-        replyMessageId = await resolveUltraMsgReplyMessageId(supabase, company_id, conversa_id, reply_meta.replyToId)
-        if (!replyMessageId) {
-          console.warn('[WhatsApp reply] msgId da citação não resolvido — envio sem reply no WhatsApp.', {
-            conversa_id,
-            replyToId: String(reply_meta.replyToId).slice(0, 96),
-          })
-        }
-      }
+      const replyMessageId = await resolverIdDaCitacao({
+        supabase, company_id, conversa_id, replyMeta: replyMetaNormalizado,
+      })
 
       const { nome: usuarioNome } = await getUsuarioParaEnvioCliente(supabase, company_id, user_id)
       // Roteamento por instância: default/UltraMSG a menos que a instância seja provider='whapi'.

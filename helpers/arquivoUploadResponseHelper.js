@@ -38,6 +38,8 @@ function buildArquivoApiResultRow(msg, clientTempId) {
     ...(msg.audio_duracao_sec != null && Number.isFinite(Number(msg.audio_duracao_sec))
       ? { audio_duracao_sec: Number(msg.audio_duracao_sec) }
       : {}),
+    // Citação da resposta: a bolha é reconciliada com a linha gravada (miniatura, autor, trecho).
+    ...(msg.reply_meta && typeof msg.reply_meta === 'object' ? { reply_meta: msg.reply_meta } : {}),
   }
 }
 

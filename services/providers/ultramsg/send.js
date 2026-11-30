@@ -5,6 +5,7 @@ const { phoneCandidatesForSend } = require('./phones')
 const { awaitSendDelay } = require('./delay')
 const { resolveConfig } = require('./config')
 const { postJson, getJson, aplicarReferenceId, maskToken } = require('./http')
+const { aplicarCitacao } = require('./reply')
 const { isFileExtensionError } = require('./audio')
 
 /**
@@ -81,7 +82,7 @@ async function sendImage(phone, url, caption = '', opts = {}) {
   const nums = phoneCandidatesForSend(phone)
   if (!nums.length || !url) return returnDetails ? { ok: false, messageId: null, error: 'Destino ou URL da imagem inválido' } : false
   const captionTrim = String(caption || '').trim().slice(0, CAPTION_MAX_LEN)
-  const body = aplicarReferenceId({ to: nums[0], image: String(url).trim() }, opts)
+  const body = aplicarCitacao(aplicarReferenceId({ to: nums[0], image: String(url).trim() }, opts), opts)
   if (captionTrim) body.caption = captionTrim
   const { ok, status, data, text } = await postJson({
     ...cfg,
@@ -124,8 +125,8 @@ async function sendFile(phone, url, fileName = '', opts = {}) {
   // UltraMsg exige caption no POST /messages/document (vazio falha o envio).
   // Não usar o nome do arquivo como legenda visível no WhatsApp.
   const captionForApi = captionTrim || ' '
-  const body = aplicarReferenceId(
-    { to: nums[0], document: String(url).trim(), filename, caption: captionForApi },
+  const body = aplicarCitacao(
+    aplicarReferenceId({ to: nums[0], document: String(url).trim(), filename, caption: captionForApi }, opts),
     opts
   )
   const { ok, status, data, text } = await postJson({
@@ -149,7 +150,9 @@ async function sendFile(phone, url, fileName = '', opts = {}) {
     console.warn('❌ UltraMsg sendFile falhou:', nums[0]?.slice(-12), filename?.slice(-40), errMsg.slice(0, 200))
     // httpStatus acompanha a falha: sem ele um 429/5xx nunca era classificado como transitório
     // e o documento virava erro definitivo em vez de ficar pendente para reconciliação.
-    return returnDetails ? { ok: false, messageId: null, httpStatus: normalized.httpStatus ?? status ?? null, error: errMsg } : false
+    return returnDetails
+      ? { ok: false, messageId: null, httpStatus: normalized.httpStatus ?? status ?? null, error: errMsg, rawResponse: normalized.rawResponse ?? null }
+      : false
   }
   const msgId = normalized.messageId
   console.log('✅ UltraMsg arquivo enviado:', nums[0]?.slice(-12), filename?.slice(-30))
@@ -169,7 +172,7 @@ async function sendVideo(phone, videoUrl, caption = '', opts = {}) {
     return returnDetails ? { ok: false, messageId: null, error: 'Destino ou URL do vídeo inválido' } : false
   }
   const captionTrim = String(caption || '').trim().slice(0, CAPTION_MAX_LEN)
-  const body = aplicarReferenceId({ to: nums[0], video: String(videoUrl).trim() }, opts)
+  const body = aplicarCitacao(aplicarReferenceId({ to: nums[0], video: String(videoUrl).trim() }, opts), opts)
   if (captionTrim) body.caption = captionTrim
   const { ok, status, data, text } = await postJson({
     ...cfg,
@@ -187,7 +190,9 @@ async function sendVideo(phone, videoUrl, caption = '', opts = {}) {
   if (!normalized.ok) {
     const errMsg = String(normalized.error || data?.error || data?.message || text?.slice(0, 200) || `HTTP ${status}`)
     console.warn('❌ UltraMsg sendVideo falhou:', nums[0]?.slice(-12), errMsg.slice(0, 200))
-    return returnDetails ? { ok: false, messageId: null, httpStatus: normalized.httpStatus ?? status ?? null, error: errMsg } : false
+    return returnDetails
+      ? { ok: false, messageId: null, httpStatus: normalized.httpStatus ?? status ?? null, error: errMsg, rawResponse: normalized.rawResponse ?? null }
+      : false
   }
   const msgId = normalized.messageId
   console.log('✅ UltraMsg vídeo enviado:', nums[0]?.slice(-12), msgId ? `id=${String(msgId).slice(0, 14)}...` : '')
@@ -204,7 +209,7 @@ async function sendSticker(phone, sticker, opts = {}) {
   if (!cfg) return returnDetails ? { ok: false, messageId: null, error: 'Configuração UltraMsg indisponível' } : false
   const nums = phoneCandidatesForSend(phone)
   if (!nums.length || !sticker) return returnDetails ? { ok: false, messageId: null, error: 'Destino ou sticker inválido' } : false
-  const body = aplicarReferenceId({ to: nums[0], sticker: String(sticker).trim() }, opts)
+  const body = aplicarCitacao(aplicarReferenceId({ to: nums[0], sticker: String(sticker).trim() }, opts), opts)
   const { ok, status, data, text } = await postJson({
     ...cfg,
     endpoint: '/messages/sticker',

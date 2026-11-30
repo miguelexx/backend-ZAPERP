@@ -24,6 +24,7 @@ const {
   textoParaEnvioWhatsapp,
 } = require('../../services/chat/presentation/messageAuthorEnrichment')
 const { resolveForwardMediaForProvider } = require('../../services/chat/outbound/forwardMediaResolver')
+const { resolverIdDaCitacaoGravada, enviarComCitacao } = require('../../services/chat/outbound/outboundReply')
 
 /** Lock local (por processo) para evitar reenvio duplicado concorrente da mesma mensagem. */
 const _reenviosEmAndamento = new Set()
@@ -284,7 +285,7 @@ exports.reenviarMidiaMensagem = async (req, res) => {
       captionUsuarioTrim: captionUsuarioDeMidiaPersistida(mensagem),
       usuarioNome,
     })
-    const opts = {
+    const optsBase = {
       companyId: company_id,
       conversaId: conversa_id,
       whatsappInstanceId: whatsappInstanceId || undefined,
@@ -294,22 +295,32 @@ exports.reenviarMidiaMensagem = async (req, res) => {
     }
 
     const nomeArquivo = mensagem.nome_arquivo || 'arquivo'
+    const despachar = async (quotedId) => {
+      const opts = quotedId ? { ...optsBase, replyMessageId: quotedId } : optsBase
+      return tipo === 'voice' && provider.sendVoice
+        ? provider.sendVoice(telefone, midia.url, opts)
+        : tipo === 'audio' && provider.sendAudio
+          ? provider.sendAudio(telefone, midia.url, opts)
+          : tipo === 'sticker' && provider.sendSticker
+            ? provider.sendSticker(telefone, midia.url, { ...opts, stickerAuthor: 'ZapERP' })
+            : tipo === 'imagem' && provider.sendImage
+              ? provider.sendImage(telefone, midia.url, waCaption, opts)
+              : (tipo === 'video' || tipo === 'vídeo') && provider.sendVideo
+                ? provider.sendVideo(telefone, midia.url, waCaption, opts)
+                : provider.sendFile
+                  ? provider.sendFile(telefone, midia.url, nomeArquivo, { ...opts, caption: waCaption })
+                  : { ok: false, error: 'Envio de mídia indisponível no provedor.' }
+    }
     let result
     try {
-      result =
-        tipo === 'voice' && provider.sendVoice
-          ? await provider.sendVoice(telefone, midia.url, opts)
-          : tipo === 'audio' && provider.sendAudio
-            ? await provider.sendAudio(telefone, midia.url, opts)
-            : tipo === 'sticker' && provider.sendSticker
-              ? await provider.sendSticker(telefone, midia.url, { ...opts, stickerAuthor: 'ZapERP' })
-              : tipo === 'imagem' && provider.sendImage
-                ? await provider.sendImage(telefone, midia.url, waCaption, opts)
-                : (tipo === 'video' || tipo === 'vídeo') && provider.sendVideo
-                  ? await provider.sendVideo(telefone, midia.url, waCaption, opts)
-                  : provider.sendFile
-                    ? await provider.sendFile(telefone, midia.url, nomeArquivo, { ...opts, caption: waCaption })
-                    : { ok: false, error: 'Envio de mídia indisponível no provedor.' }
+      result = await enviarComCitacao({
+        enviar: despachar,
+        replyMessageId: await resolverIdDaCitacaoGravada({
+          supabase, company_id, conversa_id, mensagem_id: mensagem.id,
+        }),
+        contexto: { company_id, conversa_id, mensagem_id: mensagem.id, tipo },
+        tentarSemEm4xx: true,
+      })
     } catch (e) {
       // Exceção de transporte do provedor: ambígua (pode ter enviado) — transitória.
       result = { ok: false, messageId: null, transportError: true, error: `Falha de conexão ao reenviar mídia: ${e?.message || e}` }

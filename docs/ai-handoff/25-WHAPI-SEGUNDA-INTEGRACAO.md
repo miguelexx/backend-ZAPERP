@@ -1805,3 +1805,10 @@ cartão (produto, pedido, link, anúncio) — limitação anterior do importador
 
 **Testes:** `tests/whapiInboundProduto.test.js` (bloco do anúncio, 9 casos); front
 `scripts/test-conversa-bubble.mjs` (classificador + regras do cartão).
+
+## Responder (citar) com mídia (29/11/2026)
+
+`quoted` é aceito em `/messages/image|video|document|audio|voice|sticker` (esquema do MCP oficial).
+O adapter já o aplicava (`applyQuoted` em `sendMediaByEndpoint`); faltava o `POST /chats/:id/arquivo`
+passar `replyMessageId`. Regras, fallback sem duplicar e reenvios em
+[06 § Citação](06-WHATSAPP-ULTRAMSG-E-WEBHOOKS.md). **PENDENTE DE VALIDAÇÃO live.**

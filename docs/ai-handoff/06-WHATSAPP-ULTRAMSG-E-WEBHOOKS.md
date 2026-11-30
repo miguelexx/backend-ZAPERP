@@ -85,3 +85,44 @@ O worker monta `referenceId disp-*`, registra provider id e datas na fila. **Env
 10. **Campanha (Disparo) × encerrar:** `encerrarChat` limpa `aguardando_resposta_campanha`, e `consumirPrimeiraRespostaCampanha` nunca reabre conversa `fechada`/`finalizada` (só solta a flag) nem roda para inbound reentregue (`inboundReentregue`). Sem essas guardas, qualquer inbound — até replay — ressuscitava conversa de campanha finalizada como `aberta` sem atendente. O job `timeout-inatividade` também recheca `status_atendimento='em_atendimento'` no UPDATE (corrida com finalizar). Testes: `disparoConversaOrigemService.test.js`, `reopenPolicy.test.js`, `conversaAssumirInternoService.test.js`.
 
 11. **Encerramento automático emite realtime:** toda finalização automática (`finalizeConversationsByAbsence`/`finalizeAbsenceForConversaIds` em `absenceFinalizationService`, e `timeoutInatividadeChatbot` em `jobsController`) espelha o realtime do `encerrarChat` via `emitirRealtimeEncerramentoAutomatico` (ordem: `conversa_encerrada` com `lista_realtime {minha_fila:true}` → lock null → `nova_mensagem` da mensagem de encerramento → `conversa_atualizada` skip → sync). Sem isso o card ficava "Em atendimento"/"Aguardando cliente" na lista de todos até F5. O scheduler recebe `io` em `startAbsenceFinalizationScheduler(io)` (index.js) e os endpoints de cron usam `req.app.get('io')`. `timeoutInatividadeChatbot` também revalida o `status_atendimento` imediatamente antes de enviar/fechar e usa lock no UPDATE (`.eq` status da revalidação) — antes podia fechar conversa recém-assumida com snapshot velho da varredura. O `timeout-inatividade` (reabre p/ fila) também emite `conversa_atualizada`+sync.
+
+## Citação (responder) em mensagens de saída — 29/11/2026
+
+Texto e mídia usam o mesmo módulo, `services/chat/outbound/outboundReply.js`:
+
+- `normalizarReplyMeta(raw)` — objeto ou string JSON (multipart) → só os campos da citação
+  (`name, snippet, ts, replyToId, thumb, reply_kind`), com cortes. Malformado vira `null`: citação
+  nunca impede envio. Lista fechada: o cliente não grava `poll`/`pix`/`product` por aqui. Tira meio
+  emoji (corte por tamanho) e NUL: o `jsonb` recusava a linha inteira e a mídia nunca saía (30/11).
+- `resolverIdDaCitacao(...)` — `replyToId` (id do WhatsApp ou `mensagens.id`) → id do WhatsApp,
+  filtrando por `company_id` **e** `conversa_id`. Sem id → envia sem citar.
+- `resolverIdDaCitacaoGravada(...)` — idem a partir do `reply_meta` já gravado. Usado no
+  `retry-media`, na varredura (`pendingOutboundReconciliationService`, só mídia) e na linha órfã de
+  restart. É consulta à parte, só na hora de reenviar: a varredura não carrega `reply_meta`.
+- `enviarComCitacao({ enviar, replyMessageId })` — se o provedor recusar **de vez** por causa da
+  citação (erro ou corpo citam `quoted`/`msgId`, ou dizem que a mensagem não existe), reenvia UMA
+  vez sem ela. Nunca em timeout/5xx/429 nem quando já há id: a mensagem pode ter saído e duplicaria
+  no cliente. Com `tentarSemEm4xx` (só o "Tentar novamente"), qualquer 400/404/422 definitivo e sem
+  id também vai sem a citação: o texto do erro dos provedores não é documentado (30/11).
+
+Os provedores leem `opts.replyMessageId`:
+
+| Provedor | Campo | Onde |
+|---|---|---|
+| Whapi | `quoted` | todo `POST /messages/*` de envio (`applyQuoted` em `whapi/send.js`) |
+| UltraMSG | `msgId` | `chat, image, document, video, audio, voice, sticker` (`ultramsg/reply.js`) |
+
+**Armadilha da documentação da UltraMSG:** `msgId` (e `referenceId`, `priority`, `mentions`) só
+aparece com o **Advanced Mode** ligado na página (cookie `docs_advanced_mode=1`). Sem ele os
+endpoints parecem não aceitar citação — nem o de texto, que usa `msgId` há meses. Os SDKs PHP e Node
+oficiais também não expõem o campo.
+
+`POST /chats/:id/arquivo`: `reply_meta` no multipart; lote cita só o 1.º arquivo (como a legenda).
+A linha, o `nova_mensagem` e a resposta HTTP levam `reply_meta`. No fallback de coluna ausente a
+checagem de `reply_meta` vem ANTES das outras e exige que o erro cite a coluna — o teste genérico
+("does not exist") desligaria `audio_duracao_sec`/`client_temp_id` por um problema que não é delas.
+
+**Residual:** o reenvio de TEXTO (manual e varredura) ainda não leva a citação. Quando o provedor
+recusa a citação, o arquivo vai sem ela e só o log registra (a resposta HTTP já foi).
+
+**Testes:** `tests/citacaoComMidia.test.js` (63). Homologação live: **PENDENTE DE VALIDAÇÃO**.

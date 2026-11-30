@@ -29,6 +29,13 @@ const {
   despachoConhecido,
 } = require('../../services/chat/outbound/outboundDispatchRegistry')
 const { parseTimestampSemFusoComoUtc } = require('../../helpers/timestampApiCompat')
+const {
+  AVISO_CITACAO_NAO_ENVIADA,
+  normalizarReplyMeta,
+  resolverIdDaCitacao,
+  resolverIdDaCitacaoGravada,
+  enviarComCitacao,
+} = require('../../services/chat/outbound/outboundReply')
 
 /** Apaga um upload que não será usado (requisição repetida já atendida por outra linha). */
 function removerUploadDescartado(f) {
@@ -82,7 +89,7 @@ const MAX_MEDIA_CAPTION_CHARS = 1024
  * Uma unidade de upload após multer; conversa e telefone já validados.
  * @returns {Promise<{ ok: true, msg: object } | { ok: false, status: number, error: string }>}
  */
-async function enviarArquivoProcessarUm(req, file, { company_id, user_id, conversa_id, telefoneParaEnvio, whatsappInstanceId = null, io, captionUsuario = '', clientTempId = null, permEnvio = null, batchCtx = null }) {
+async function enviarArquivoProcessarUm(req, file, { company_id, user_id, conversa_id, telefoneParaEnvio, whatsappInstanceId = null, io, captionUsuario = '', clientTempId = null, replyMeta = null, replyMessageId = null, permEnvio = null, batchCtx = null }) {
   const { extFromOriginalName, isBlockedRiskExtension, blockedUploadErrorMessage } = require('../../middleware/upload')
   clientTempId = normalizeClientTempId(clientTempId)
   let linhaOrfa = null
@@ -289,6 +296,7 @@ async function enviarArquivoProcessarUm(req, file, { company_id, user_id, conver
     ...(whatsappInstanceId ? { whatsapp_instance_id: whatsappInstanceId } : {}),
     ...(clientTempId && !isDbDedupeUnavailable() ? { client_temp_id: clientTempId } : {}),
     ...(audioDuracaoSec != null ? { audio_duracao_sec: audioDuracaoSec } : {}),
+    ...(replyMeta ? { reply_meta: replyMeta } : {}),
   }
 
   let msg = linhaOrfa
@@ -309,6 +317,13 @@ async function enviarArquivoProcessarUm(req, file, { company_id, user_id, conver
       removerUploadDescartado(fileWork)
       return { ok: true, msg: existing, deduplicated: true }
     }
+  }
+
+  // Citação primeiro: só com erro que CITA a coluna. O teste genérico abaixo ("does not exist")
+  // desligaria as colunas de áudio e de dedupe por um problema que não é delas.
+  if (error && insertArquivoPayload.reply_meta && isMissingMensagemColumnError(error, 'reply_meta')) {
+    delete insertArquivoPayload.reply_meta
+    ;({ data: msg, error } = await supabase.from("mensagens").insert(insertArquivoPayload).select().single())
   }
 
   // Coluna nova: tenta de novo sem ela antes de mexer em client_temp_id (evita falso positivo no "does not exist").
@@ -477,11 +492,16 @@ async function enviarArquivoProcessarUm(req, file, { company_id, user_id, conver
     // O vídeo chega ao upload como MP4 H.264/AAC e o multipart informa video/mp4;
     // assim /messages/video não depende do APP_URL estar acessível naquele instante.
     const forceUploadMedia = shouldForceProviderUploadForMedia(tipo)
+    // Linha órfã (restart no meio do envio): a citação gravada vale mesmo que esta nova tentativa
+    // não a traga (item antigo da fila do navegador).
+    const idCitado = replyMessageId || (linhaOrfa
+      ? await resolverIdDaCitacaoGravada({ supabase, company_id, conversa_id, mensagem_id: linhaOrfa.id })
+      : null)
 
     const sendMediaWithUrl = (mediaUrl) => {
       const phone = telefoneParaEnvio
       const isAudioTipo = tipo === 'voice' || tipo === 'audio'
-      const opts = {
+      const optsBase = {
         companyId: company_id,
         conversaId: conversa_id,
         whatsappInstanceId: whatsappInstanceId || undefined,
@@ -490,8 +510,9 @@ async function enviarArquivoProcessarUm(req, file, { company_id, user_id, conver
         returnDetails: true,
         ...(isAudioTipo ? { audioMeta: { originalName: fileWork.originalname, mimeType: fileWork.mimetype } } : {}),
       }
-      const promise =
-        tipo === 'voice' && provider.sendVoice
+      const despachar = (quotedId) => {
+        const opts = quotedId ? { ...optsBase, replyMessageId: quotedId } : optsBase
+        return tipo === 'voice' && provider.sendVoice
           ? provider.sendVoice(phone, mediaUrl, opts)
           : tipo === 'audio' && provider.sendAudio
           ? provider.sendAudio(phone, mediaUrl, opts)
@@ -508,7 +529,12 @@ async function enviarArquivoProcessarUm(req, file, { company_id, user_id, conver
                       returnDetails: true,
                     })
                   : Promise.resolve({ ok: false, error: 'Envio de documento indisponível' })
-      promise
+      }
+      enviarComCitacao({
+        enviar: despachar,
+        replyMessageId: idCitado,
+        contexto: { company_id, conversa_id: Number(conversa_id), mensagem_id: msg.id, tipo },
+      })
         .then(async (result) => {
           const normalizedResult = typeof result === 'boolean'
             ? { ok: result, error: null, messageId: null }
@@ -772,6 +798,13 @@ exports.enviarArquivo = async (req, res) => {
       .slice(0, MAX_MEDIA_CAPTION_CHARS)
     const clientTempIds = parseClientTempIdsFromBody(req.body, files.length)
 
+    // Citação (resposta): mesmo `reply_meta` do envio de texto, em JSON no multipart. No lote vai
+    // só no 1.º arquivo, como a legenda.
+    const replyMeta = normalizarReplyMeta(req.body?.reply_meta)
+    const replyMessageId = replyMeta
+      ? await resolverIdDaCitacao({ supabase, company_id, conversa_id, replyMeta })
+      : null
+
     // Constantes do lote (mesma empresa/usuário/instância para todos os arquivos):
     // resolve uma vez em vez de uma consulta por arquivo dentro do loop.
     const [modoSimplesEnvio, usuarioEnvio, instanceProvider] = await Promise.all([
@@ -812,6 +845,8 @@ exports.enviarArquivo = async (req, res) => {
           io,
           captionUsuario: perFileCaption,
           clientTempId,
+          replyMeta: i === 0 ? replyMeta : null,
+          replyMessageId: i === 0 ? replyMessageId : null,
           permEnvio,
           batchCtx,
         })
@@ -853,7 +888,14 @@ exports.enviarArquivo = async (req, res) => {
       })
     }
 
-    const avisoPayload = avisoWhatsapp ? { aviso_whatsapp: avisoWhatsapp } : {}
+    // O arquivo foi, a citação não (mensagem citada sem id do WhatsApp): o atendente precisa saber.
+    const citacaoNaoEnviada = !!replyMeta && !replyMessageId && results[0]?.ok === true
+    if (citacaoNaoEnviada && !avisoWhatsapp) avisoWhatsapp = AVISO_CITACAO_NAO_ENVIADA
+
+    const avisoPayload = {
+      ...(avisoWhatsapp ? { aviso_whatsapp: avisoWhatsapp } : {}),
+      ...(citacaoNaoEnviada ? { citacao_enviada: false } : {}),
+    }
     const basePayload = {
       ok: true,
       ids,

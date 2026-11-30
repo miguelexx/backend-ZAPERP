@@ -5,6 +5,7 @@ const { phoneCandidatesForSend } = require('./phones')
 const { awaitSendDelay } = require('./delay')
 const { resolveConfig } = require('./config')
 const { postJson, aplicarReferenceId, maskToken } = require('./http')
+const { aplicarCitacao } = require('./reply')
 const { isTransientOutboundFailure } = require('../../chat/outbound/outboundFailureClassifier')
 
 /** 
@@ -221,7 +222,7 @@ async function sendAudio(phone, audioUrl, opts = {}) {
   }
   
   console.log(`[ULTRAMSG] Tentando enviar audio para ${nums[0]?.slice(-12)} com URL: ${processedAudioUrl.slice(0, 50)}...`)
-  const body = aplicarReferenceId({ to: nums[0], audio: processedAudioUrl }, opts)
+  const body = aplicarCitacao(aplicarReferenceId({ to: nums[0], audio: processedAudioUrl }, opts), opts)
   const { ok, status, data, text } = await postJson({
     ...cfg,
     endpoint: '/messages/audio',
@@ -316,7 +317,7 @@ async function sendVoice(phone, audioUrl, opts = {}) {
     return returnDetails ? { ok: false, error: reason } : false
   }
   
-  const body = aplicarReferenceId({ to: nums[0], audio: processedAudioUrl }, opts)
+  const body = aplicarCitacao(aplicarReferenceId({ to: nums[0], audio: processedAudioUrl }, opts), opts)
 
   // Tenta endpoint voice primeiro
   console.log(`[ULTRAMSG] Tentando enviar voice para ${nums[0]?.slice(-12)} com URL: ${processedAudioUrl.slice(0, 50)}...`)

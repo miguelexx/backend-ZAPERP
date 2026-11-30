@@ -21,6 +21,7 @@ const { isInternalNoteRow } = require('../helpers/internalNote')
 const { STATUS_RANK, statusRank, canonStatusForEmit } = require('../helpers/messageStatusHelper')
 const { despachoEmAndamento } = require('./chat/outbound/outboundDispatchRegistry')
 const { isTransientOutboundFailure } = require('./chat/outbound/outboundFailureClassifier')
+const { resolverIdDaCitacaoGravada, enviarComCitacao } = require('./chat/outbound/outboundReply')
 const { parseTimestampSemFusoComoUtc } = require('../helpers/timestampApiCompat')
 
 const deferredTimers = new Map()
@@ -453,21 +454,31 @@ async function despacharReenvioAoProvedor(row, telefone, usuarioNome) {
     usuarioNome,
   })
 
-  if (tipo === 'voice' && provider?.sendVoice) return { result: await provider.sendVoice(telefone, mediaUrl, opts) }
-  if (tipo === 'audio' && provider?.sendAudio) return { result: await provider.sendAudio(telefone, mediaUrl, opts) }
+  // O reenvio leva a citação da resposta (reply_meta gravado), como o envio original.
+  const replyMessageId = await resolverIdDaCitacaoGravada({
+    supabase, company_id: row.company_id, conversa_id: row.conversa_id, mensagem_id: row.id,
+  })
+  const comCitacao = async (enviar) => ({
+    result: await enviarComCitacao({
+      enviar: (quotedId) => enviar(quotedId ? { ...opts, replyMessageId: quotedId } : opts),
+      replyMessageId,
+      contexto: { company_id: row.company_id, conversa_id: row.conversa_id, mensagem_id: row.id, tipo },
+    }),
+  })
+
+  if (tipo === 'voice' && provider?.sendVoice) return comCitacao((o) => provider.sendVoice(telefone, mediaUrl, o))
+  if (tipo === 'audio' && provider?.sendAudio) return comCitacao((o) => provider.sendAudio(telefone, mediaUrl, o))
   if (tipo === 'sticker' && provider?.sendSticker) {
-    return { result: await provider.sendSticker(telefone, mediaUrl, { ...opts, stickerAuthor: 'ZapERP' }) }
+    return comCitacao((o) => provider.sendSticker(telefone, mediaUrl, { ...o, stickerAuthor: 'ZapERP' }))
   }
   if (tipo === 'imagem' && provider?.sendImage) {
-    return { result: await provider.sendImage(telefone, mediaUrl, caption, opts) }
+    return comCitacao((o) => provider.sendImage(telefone, mediaUrl, caption, o))
   }
   if ((tipo === 'video' || tipo === 'vídeo') && provider?.sendVideo) {
-    return { result: await provider.sendVideo(telefone, mediaUrl, caption, opts) }
+    return comCitacao((o) => provider.sendVideo(telefone, mediaUrl, caption, o))
   }
   if (provider?.sendFile) {
-    return {
-      result: await provider.sendFile(telefone, mediaUrl, row?.nome_arquivo || 'arquivo', { ...opts, caption }),
-    }
+    return comCitacao((o) => provider.sendFile(telefone, mediaUrl, row?.nome_arquivo || 'arquivo', { ...o, caption }))
   }
   return { skip: 'provider_sem_envio_midia' }
 }
