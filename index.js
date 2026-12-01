@@ -306,6 +306,8 @@ server.listen(PORT, '0.0.0.0', () => {
     startAtendimentoSemRespostaScheduler(io)
     startProdutosSyncScheduler()
     startPendingOutboundReconciliationScheduler(io)
+    // Cartões Pix cuja conferência de entrega se perdeu no restart (ver pixReservaService).
+    require('./services/chat/outbound/pixReservaService').retomarConferenciasPix(io)
     // F8 do doc 33: avisa no log quando um canal para de confirmar entrega (evento `statuses`
     // desligado, channel-store recriado). Só leitura; não toca o provedor.
     require('./services/ackHealthScheduler').startAckHealthScheduler()

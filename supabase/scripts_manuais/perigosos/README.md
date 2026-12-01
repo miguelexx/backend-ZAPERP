@@ -126,3 +126,20 @@ confere que a empresa 19 continua existindo e com instância. Qualquer divergên
 revise os IDs de empresa antes de rodar.
 
 Scripts só-leitura (diagnóstico/auditoria, sem risco de alterar dados) ficam em `../diagnostico/`.
+
+## `LIMPEZA_BANCO_*.sql` — limpeza geral (2026-11-30)
+
+Logs antigos e órfãos (1), tabelas mortas (2) e índices duplicados (3). Cada um tem travas e deve ser
+rodado separadamente, após backup. Evidências e ordem: `docs/ai-handoff/43-AUDITORIA-LIMPEZA-BANCO.md` §7.
+
+`LIMPEZA_BANCO_4_*` (índices por prefixo) e `LIMPEZA_BANCO_5_*` (REINDEX, só via psql): mesma origem, §8.
+
+## `SEGURANCA_BANCO_1_FECHAR_ANON.sql` — fecha `anon`, `authenticated` e `PUBLIC` (2026-11-30)
+
+Não apaga dados. Exporte o BLOCO 1 (rollback) antes de aplicar o BLOCO 3. Ver doc 43 §8.
+
+## `LIMPEZA_BANCO_COMPLETA.sql` — as LIMPEZAS 1 a 4 em um arquivo (2026-12-01)
+
+Use **este** no lugar das 1 a 4; inclui também `whatsapp_envio_guard_logs`. Vem em modo `SIMULAR`; trocar para
+`EXECUTAR` e repetir até `CONCLUIDO`. Exportar o resultado dessa rodada: a coluna `rollback` recria os índices e
+**não aparece de novo** nas seguintes. REINDEX (LIMPEZA 5) e SEGURANÇA continuam separados.

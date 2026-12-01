@@ -19,12 +19,23 @@ const { tryMarkWaitingAfterHumanOutbound } = require('../../services/absenceFina
 const { resolveTelefoneFromLidSiblingConversation, resolveConversationWhatsappInstance, resolveConversationProvider } = require('../../services/chat/identity/conversationAddressService')
 const { emitirConversaAtualizada, emitirEventoEmpresaConversa } = require('../../services/chat/realtime/chatRealtimeGateway')
 const { assertPodeEnviarMensagem } = require('../../services/chat/access/conversationPolicy')
-const { enrichMensagemComAutorUsuario } = require('../../services/chat/presentation/messageAuthorEnrichment')
-const { aplicarAguardandoClienteNoPayload, anexarAssumirNoPayloadLista } = require('../../services/chat/outbound/modoSimplesOutbound')
+const { enrichMensagemComAutorUsuario, getUsuarioParaEnvioCliente, textoParaEnvioWhatsapp } = require('../../services/chat/presentation/messageAuthorEnrichment')
+const { aplicarAguardandoClienteNoPayload, anexarAssumirNoPayloadLista, recalcularEMesclarModoSimples } = require('../../services/chat/outbound/modoSimplesOutbound')
 const { mapProviderSendResultComTransitoria, enviarSemEstourar } = require('../../services/chat/outbound/providerResultMapper')
 const { isTransientOutboundFailure } = require('../../services/chat/outbound/outboundFailureClassifier')
 const { gravarResultadoDoEnvio } = require('../../services/chat/outbound/outboundResultPersistence')
 const { schedulePendingOutboundReconciliation } = require('../../services/pendingOutboundReconciliationService')
+const { empresaModoSimplesAtivo } = require('../../helpers/empresaModoSimplesFlag')
+const {
+  agendarConferenciaCartaoPix,
+  contatoNaoRecebeCartaoPix,
+  buscarPixRecente,
+} = require('../../services/chat/outbound/pixReservaService')
+
+/** Envios de Pix em curso por conversa: dois toques simultâneos não viram duas chaves no cliente. */
+const _pixEmAndamento = new Set()
+/** Repetição dentro desta janela é toque duplo, não um segundo pedido da chave. */
+const PIX_JANELA_REPETICAO_MS = 8000
 
 exports.getPixConfig = async (req, res) => {
   try {
@@ -96,6 +107,7 @@ exports.putPixConfig = async (req, res) => {
  * interativo falhar, cai automaticamente no texto. UltraMSG: texto (comportamento atual).
  */
 exports.enviarMensagemPix = async (req, res) => {
+  let lockKey = null
   try {
     const { company_id } = req.user
     const { data, error } = await supabase
@@ -114,9 +126,16 @@ exports.enviarMensagemPix = async (req, res) => {
       console.error('[chatController] enviarMensagemPix', error?.message)
       return res.status(500).json({ error: 'Erro interno' })
     }
-    if (!data) return res.status(400).json({ error: 'Pix não configurado para esta empresa.' })
+    if (!data) return res.status(400).json({ code: 'PIX_NAO_CONFIGURADO', error: 'Pix não configurado para esta empresa.' })
 
     const pixTexto = buildPixMessageFromConfig(data)
+
+    const chaveTrava = `${company_id}:${req.params.id}`
+    if (_pixEmAndamento.has(chaveTrava)) {
+      return res.json({ ok: true, deduplicated: true, conversa_id: Number(req.params.id) })
+    }
+    _pixEmAndamento.add(chaveTrava)
+    lockKey = chaveTrava
 
     // Descobre o provedor da conversa. Só o Whapi tem cartão nativo com botão de copiar;
     // qualquer erro na descoberta cai no texto (comportamento atual, seguro).
@@ -145,10 +164,12 @@ exports.enviarMensagemPix = async (req, res) => {
     }
 
     req.body = { ...req.body, texto: pixTexto }
-    return enviarMensagemChat(req, res)
+    return await enviarMensagemChat(req, res)
   } catch (err) {
     console.error('[enviarMensagemPix]', err)
     return res.status(500).json({ error: 'Erro ao enviar mensagem Pix.' })
+  } finally {
+    if (lockKey) _pixEmAndamento.delete(lockKey)
   }
 }
 
@@ -177,7 +198,7 @@ async function enviarPixCartaoWhapi(req, res, { cfg, pixTexto, whatsappInstanceI
 
   const { data: conversa, error: errConv } = await supabase
     .from('conversas')
-    .select('id, telefone, cliente_id, chat_lid, whatsapp_instance_id')
+    .select('id, tipo, telefone, cliente_id, chat_lid, whatsapp_instance_id')
     .eq('company_id', company_id)
     .eq('id', conversa_id)
     .maybeSingle()
@@ -203,14 +224,31 @@ async function enviarPixCartaoWhapi(req, res, { cfg, pixTexto, whatsappInstanceI
     return { handled: false } // sem suporte → chamador cai no texto
   }
 
-  const replyMeta = buildPixReplyMeta(cfg)
+  const recente = await buscarPixRecente({ company_id, conversa_id, janelaMs: PIX_JANELA_REPETICAO_MS })
+  if (recente) {
+    return {
+      handled: true,
+      response: res.json({ ok: true, deduplicated: true, id: recente.id, conversa_id: Number(conversa_id), status: recente.status }),
+    }
+  }
+
+  // O cartão de botão não aparece em parte dos Android (medido 01/12/2026: 1 em cada 3) e o
+  // resultado é sempre o mesmo para o mesmo contato. Quem já não recebeu vai direto no texto;
+  // grupo também, porque lá o "entregue" não prova que todos os aparelhos mostraram o cartão.
+  const isGroup = String(conversa.tipo || '').toLowerCase() === 'grupo' || String(conversa.telefone || '').includes('@g.us')
+  const enviarComoTexto = typeof provider.sendText === 'function' && (
+    isGroup || await contatoNaoRecebeCartaoPix({ company_id, conversa_id })
+  )
+  const modoSimplesEnvio = await empresaModoSimplesAtivo(company_id).catch(() => false)
+
+  const replyMeta = buildPixReplyMeta(cfg, enviarComoTexto ? { enviado_como: 'texto' } : {})
   const criadoEm = new Date().toISOString()
   const insertRow = {
     company_id,
     conversa_id: Number(conversa_id),
     texto: pixTexto,
     direcao: 'out',
-    tipo: 'interactive',
+    tipo: enviarComoTexto ? 'texto' : 'interactive',
     status: 'pending',
     autor_usuario_id: Number(user_id),
     criado_em: criadoEm,
@@ -229,16 +267,68 @@ async function enviarPixCartaoWhapi(req, res, { cfg, pixTexto, whatsappInstanceI
   }
   if (errMsg || !msg) return { handled: false } // não persistiu → chamador cai no texto
 
-  let waitingAfterOutbound = null
-  try {
-    waitingAfterOutbound = await tryMarkWaitingAfterHumanOutbound({
+  // Mesmo conjunto do envio de texto: sem ele a conversa não subia na lista nem era dada como
+  // lida no banco, e o modo simples não recalculava depois de um Pix.
+  const agora = new Date().toISOString()
+  const [waitingAfterOutbound, modoSimplesResult] = await Promise.all([
+    modoSimplesEnvio
+      ? Promise.resolve(null)
+      : tryMarkWaitingAfterHumanOutbound({
+          company_id,
+          conversa_id: Number(conversa_id),
+          texto: pixTexto,
+          criado_em: msg.criado_em || criadoEm,
+          autor_usuario_id: Number(user_id),
+        }).catch(() => null),
+    recalcularEMesclarModoSimples({
       company_id,
       conversa_id: Number(conversa_id),
-      texto: pixTexto,
-      criado_em: msg.criado_em || criadoEm,
-      autor_usuario_id: Number(user_id),
+      mensagemNova: msg,
+      io: null,
+    }).catch(() => null),
+    supabase
+      .from('conversas')
+      .update({ lida: true, ultima_atividade: agora })
+      .eq('company_id', Number(company_id))
+      .eq('id', Number(conversa_id)),
+    isGroup || conversa.cliente_id == null
+      ? Promise.resolve()
+      : supabase
+          .from('clientes')
+          .update({ ultimo_contato: criadoEm, atualizado_em: agora })
+          .eq('company_id', Number(company_id))
+          .eq('id', Number(conversa.cliente_id)),
+  ])
+
+  // A bolha aparece ANTES do provedor responder (como no texto). Emitir só no fim deixava a tela
+  // parada em "Enviando Pix..." e convidava ao segundo toque.
+  if (io) {
+    const payload = await enrichMensagemComAutorUsuario(supabase, company_id, {
+      ...msg,
+      status: 'sending',
+      status_mensagem: 'sending',
+      reply_meta: msg.reply_meta || replyMeta,
     })
-  } catch (_) {}
+    emitirEventoEmpresaConversa(io, company_id, conversa_id, io.EVENTS?.NOVA_MENSAGEM || 'nova_mensagem', payload)
+    const convPayload = anexarAssumirNoPayloadLista(aplicarAguardandoClienteNoPayload({
+      id: Number(conversa_id),
+      ultima_atividade: payload.criado_em || criadoEm,
+      ultima_mensagem_preview: {
+        texto: '🔑 Chave Pix',
+        criado_em: payload.criado_em || criadoEm,
+        direcao: 'out',
+        fromMe: true,
+        usuario_id: payload.usuario_id,
+        usuario_nome: payload.usuario_nome,
+      },
+      reordenar_suave: true,
+    }, waitingAfterOutbound, {
+      ...(modoSimplesResult?.conversa || {}),
+      atendimento_modo_simples: modoSimplesEnvio,
+      modo_simples_aguardando: modoSimplesResult?.modo_simples_aguardando ?? null,
+    }), permEnvio)
+    emitirConversaAtualizada(io, company_id, conversa_id, convPayload, { skipAtualizarConversa: true })
+  }
 
   const sendOpts = {
     companyId: company_id,
@@ -248,24 +338,38 @@ async function enviarPixCartaoWhapi(req, res, { cfg, pixTexto, whatsappInstanceI
     referenceId: `crm-${msg.id}`,
   }
 
+  const enviarTexto = async () => {
+    const { nome } = await getUsuarioParaEnvioCliente(supabase, company_id, user_id)
+    return enviarSemEstourar(
+      () => provider.sendText(telefoneParaEnvio, textoParaEnvioWhatsapp(pixTexto, nome), sendOpts),
+      'enviar a chave Pix'
+    )
+  }
+
   // Tenta o cartão interativo; se recusado, reenvia o MESMO registro como texto.
-  let result = await enviarSemEstourar(
-    () => provider.sendInteractive(telefoneParaEnvio, buildPixInteractivePayload(cfg), sendOpts),
-    'enviar a chave Pix'
-  )
-  let tipoFinal = 'interactive'
+  let tipoFinal = enviarComoTexto ? 'texto' : 'interactive'
+  let result = enviarComoTexto
+    ? await enviarTexto()
+    : await enviarSemEstourar(
+        () => provider.sendInteractive(telefoneParaEnvio, buildPixInteractivePayload(cfg), sendOpts),
+        'enviar a chave Pix'
+      )
   // O texto reserva só vale para RECUSA definitiva do cartão. Em timeout/rede/429/5xx o cartão
   // pode ter sido aceito: mandar o texto junto fazia o cliente receber a chave duas vezes.
   const cartaoFalhaTransitoria = !result?.ok && isTransientOutboundFailure({
     httpStatus: result?.httpStatus,
     transportError: result?.transportError === true,
   })
-  if (!result?.ok && !cartaoFalhaTransitoria && typeof provider.sendText === 'function') {
+  if (!enviarComoTexto && !result?.ok && !cartaoFalhaTransitoria && typeof provider.sendText === 'function') {
     console.warn('[enviarMensagemPix] cartão interativo Whapi falhou; reenviando como texto:', String(result?.error || '').slice(0, 160))
-    result = await enviarSemEstourar(() => provider.sendText(telefoneParaEnvio, pixTexto, sendOpts), 'enviar a chave Pix')
+    result = await enviarTexto()
     tipoFinal = 'texto'
-    await supabase.from('mensagens').update({ tipo: 'texto' }).eq('company_id', company_id).eq('id', msg.id)
-    msg.tipo = 'texto'
+    const metaTexto = buildPixReplyMeta(cfg, { enviado_como: 'texto' })
+    await supabase
+      .from('mensagens')
+      .update({ tipo: 'texto', ...(msg.reply_meta ? { reply_meta: metaTexto } : {}) })
+      .eq('company_id', company_id)
+      .eq('id', msg.id)
   }
 
   const mappedResult = mapProviderSendResultComTransitoria(result)
@@ -279,7 +383,7 @@ async function enviarPixCartaoWhapi(req, res, { cfg, pixTexto, whatsappInstanceI
   // gravação e já ter levado a mensagem a sent/delivered/read. Escrever o status do envio por
   // cima devolvia a bolha ao relógio. O helper só grava o status se a linha ainda estiver aberta
   // (pending/sending/erro/failed); quando já avançou, grava apenas os ids.
-  await gravarResultadoDoEnvio({
+  const gravacao = await gravarResultadoDoEnvio({
     company_id,
     mensagem_id: msg.id,
     status: nextStatus,
@@ -288,36 +392,32 @@ async function enviarPixCartaoWhapi(req, res, { cfg, pixTexto, whatsappInstanceI
     provider_queue_id: hasQueueId ? waMessageId : null,
   })
 
-  if (io) {
-    const payload = await enrichMensagemComAutorUsuario(supabase, company_id, {
-      ...msg,
-      tipo: tipoFinal,
-      status: nextStatus,
-      status_mensagem: nextStatusMensagem,
-      whatsapp_id: hasTraceableId ? waMessageId : null,
-      reply_meta: msg.reply_meta || replyMeta,
-    })
-    emitirEventoEmpresaConversa(io, company_id, conversa_id, io.EVENTS?.NOVA_MENSAGEM || 'nova_mensagem', payload)
-    const convPayload = anexarAssumirNoPayloadLista(aplicarAguardandoClienteNoPayload({
-      id: Number(conversa_id),
-      ultima_atividade: payload.criado_em || criadoEm,
-      ultima_mensagem_preview: {
-        texto: '🔑 Chave Pix',
-        criado_em: payload.criado_em || criadoEm,
-        direcao: 'out',
-      },
-      reordenar_suave: true,
-    }, waitingAfterOutbound), permEnvio)
-    emitirConversaAtualizada(io, company_id, conversa_id, convPayload, { skipAtualizarConversa: true })
+  // ACK que chegou antes já foi emitido pelo webhook: não devolver a bolha ao relógio.
+  if (io && !gravacao?.jaAvancada) {
+    io.to(`empresa_${company_id}`).to(`conversa_${conversa_id}`).to(`usuario_${user_id}`)
+      .emit(io.EVENTS?.STATUS_MENSAGEM || 'status_mensagem', {
+        mensagem_id: msg.id,
+        conversa_id: Number(conversa_id),
+        status: nextStatus,
+        status_mensagem: nextStatusMensagem,
+        ...(hasTraceableId ? { whatsapp_id: waMessageId } : {}),
+      })
   }
 
   if (mappedResult.needsReconciliation) {
     schedulePendingOutboundReconciliation({ companyId: company_id, mensagemId: msg.id, io })
   }
 
+  // O aceite do provedor não prova que o cartão chegou: confere depois e, se preciso, manda a
+  // chave em texto sozinho.
+  if (tipoFinal === 'interactive') {
+    agendarConferenciaCartaoPix({ company_id, mensagem_id: msg.id, io })
+  }
+
   if (!ok && !mappedResult.falhaTransitoria) {
     const status = Number(result?.httpStatus)
-    const httpOut = [400, 401, 403, 404, 409, 422, 429, 503].includes(status) ? status : 422
+    // 401/403 do PROVEDOR não podem sair como 401/403 nosso: a tela trata 401 como sessão vencida.
+    const httpOut = [400, 404, 409, 422, 429, 503].includes(status) ? status : 422
     return {
       handled: true,
       response: res.status(httpOut).json({

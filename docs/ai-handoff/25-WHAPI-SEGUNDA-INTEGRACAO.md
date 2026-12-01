@@ -1812,3 +1812,28 @@ cartão (produto, pedido, link, anúncio) — limitação anterior do importador
 O adapter já o aplicava (`applyQuoted` em `sendMediaByEndpoint`); faltava o `POST /chats/:id/arquivo`
 passar `replyMessageId`. Regras, fallback sem duplicar e reenvios em
 [06 § Citação](06-WHATSAPP-ULTRAMSG-E-WEBHOOKS.md). **PENDENTE DE VALIDAÇÃO live.**
+
+## Cartão Pix: aceite não é entrega — reserva automática em texto (01/12/2026, não deployado)
+
+**Medido em produção (10/11 a 01/12):** 98 cartões Pix (`/messages/interactive`, botão `copy`). 20
+ficaram para sempre em `sent`, com textos de antes e depois lidos na MESMA conversa; `GET
+/messages/{id}` confirma `sent`. Nenhum veio como erro. Todas as falhas são em Android (id inbound de
+34 caracteres), cerca de 1 em 3; iPhone (26 caracteres) zero. O resultado se repete por contato.
+Payload válido: é o WhatsApp descartando o botão (a Whapi documenta botões como instáveis).
+
+**Correção** (`services/chat/outbound/pixReservaService.js`, sem migration):
+- 20 s depois do cartão (45 s a mais se ainda no relógio) confere banco + provedor; sem entrega, manda
+  a chave em texto UMA vez. Reivindicação atômica em `reply_meta.pix.reserva_em`. Não manda se o
+  cartão foi apagado, entregue ou se o atendente já mandou a chave. Retomada após restart (15 min).
+- Último cartão da conversa sem entrega (> 60 s), ou grupo → o próximo Pix já sai em texto.
+- Texto da reserva ≠ texto do cartão de propósito (o eco é casado pelo texto).
+- `PIX_RESERVA_TEXTO_ENABLED=false` desliga tudo.
+
+**Também corrigido:** bolha sai antes do provedor responder; toque duplo (trava + 8 s no servidor);
+conversa sobe na lista/modo simples recalcula; 401 do provedor não desloga mais o atendente; botão
+copia a chave canônica (telefone com +55 — sem ele o banco lê como CPF; CPF/CNPJ sem pontuação);
+`PUT /pix-config` valida a chave (CPF, CNPJ inclusive alfanumérico, e-mail, telefone, aleatória);
+`POST /:id/pix` sem config devolve `code: 'PIX_NAO_CONFIGURADO'`.
+
+**Em aberto:** `PUT /chats/pix-config` não exige perfil — qualquer atendente troca a chave Pix da
+empresa. Testes: `pixReserva.test.js`, `pixEnvioController.test.js`, `pixCard.test.js`.
