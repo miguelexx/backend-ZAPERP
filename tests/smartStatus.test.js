@@ -1501,6 +1501,81 @@ describe('revisão adversarial: cada achado vira teste', () => {
 })
 
 // ===========================================================================
+describe('revisão das telas (o que aparece é o que acontece)', () => {
+  beforeEach(() => ligar(A))
+  const almocoTodoDia = async (u, inicio, fim, dias = [0, 1, 2, 3, 4, 5, 6]) => {
+    for (const d of dias) await banco.inserir('disponibilidade_horarios', { company_id: A.id, usuario_id: u.id, dia_semana: d, inicio, fim, ativo: true })
+  }
+  const hhmm = (min) => regras.formatarHora(Date.now() + min * MIN, TZ)
+  const diaDaSemana = (desloc) => {
+    const p = regras.partesNoFuso(Date.now(), TZ)
+    return new Date(Date.UTC(p.year, p.month - 1, p.day + desloc)).getUTCDay()
+  }
+
+  test('próximo almoço aparece mesmo se for só daqui a dias (sexta à noite → segunda)', async () => {
+    await almocoTodoDia(A.joao, '12:00', '13:00', [diaDaSemana(4)])
+    const r = await api(A, A.joao).get('/minha')
+    expect(r.body.proximo_almoco).toBeTruthy()
+    const eq = await api(A, A.admin).get('/equipe')
+    const item = eq.body.itens.find((i) => i.id === A.joao.id)
+    expect(item.proximo_almoco.inicio).toBe(r.body.proximo_almoco.inicio)
+    expect(item.dias_almoco).toEqual([{ dia_semana: diaDaSemana(4), inicio: '12:00', fim: '13:00' }])
+    expect(regras.janelasProximas([{ dia_semana: diaDaSemana(4), inicio: '12:00', fim: '13:00' }], new Date(), TZ)).toEqual([]) // agendador: só ontem/hoje/amanhã
+  })
+
+  test('almoço já feito hoje não aparece como próximo; adiado mostra o novo início', async () => {
+    await agenda(A, A.joao, { antes: 10, depois: 50 })
+    await ausentar(A, A.joao)
+    await api(A, A.joao).post('/minha/retornar')
+    const depois = (await api(A, A.joao).get('/minha')).body.proximo_almoco
+    expect(new Date(depois.inicio).getTime()).toBeGreaterThan(Date.now() + 12 * 60 * MIN)
+
+    await agenda(A, A.maria, { antes: -20, depois: 80 })
+    expect((await api(A, A.maria).post('/minha/adiar-almoco', { minutos: 10 })).status).toBe(200)
+    const adiado = (await api(A, A.maria).get('/minha')).body.proximo_almoco
+    expect(adiado.adiado).toBe(true)
+    expect(regras.formatarHora(adiado.inicio, TZ)).toBe(hhmm(30))
+  })
+
+  test('almoço "sem previsão" é respeitado mesmo com horário programado', async () => {
+    await agenda(A, A.joao, { antes: -20, depois: 80, config: { modo: 'manual' } })
+    const r = await api(A, A.joao).post('/minha/iniciar', { tipo: 'almoco', sem_previsao: true })
+    expect(r.body.sessao.retorno_previsto).toBeNull()
+    await api(A, A.joao).post('/minha/retornar')
+    await agenda(A, A.maria, { antes: -20, depois: 80, config: { modo: 'manual' } })
+    const p = await api(A, A.maria).post('/minha/iniciar', { tipo: 'almoco' })
+    expect(p.body.sessao.retorno_previsto).toBeTruthy()
+  })
+
+  test('quem decide se pode prorrogar é o gestor, não o próprio atendente', async () => {
+    const id = A.joao.id
+    expect((await api(A, A.admin).put('/equipe/' + id, { permite_prorrogar: false })).body.config.permite_prorrogar).toBe(false)
+    expect((await api(A, A.joao).put('/minha', { permite_prorrogar: true })).body.config.permite_prorrogar).toBe(false)
+    await ausentar(A, A.joao)
+    expect((await api(A, A.joao).post('/minha/prorrogar', { minutos: 5 })).status).toBe(403)
+  })
+
+  test('painel informa início automático permitido e os tipos que avisam o cliente', async () => {
+    await ativarResposta(A, A.joao, 'almoco')
+    await ativarResposta(A, A.joao, 'pausa')
+    await api(A, A.admin).put('/regras', { permite_automatico: false })
+    const eq = (await api(A, A.admin).get('/equipe')).body
+    expect(eq.permite_automatico).toBe(false)
+    expect(eq.itens.find((i) => i.id === A.joao.id).tipos_com_resposta).toEqual(['almoco', 'pausa'])
+    const d = (await api(A, A.admin).get('/equipe/' + A.joao.id)).body
+    expect(d).toMatchObject({ ativo: true, permite_automatico: false })
+  })
+
+  test('gestor coloca e tira alguém de ausência; fora do setor é 404', async () => {
+    const r = await api(A, A.super).post('/equipe/' + A.joao.id + '/iniciar', { tipo: 'reuniao', duracao_min: 30 })
+    expect(r.status).toBeLessThan(300)
+    expect((await api(A, A.joao).get('/minha')).body.sessao).toMatchObject({ tipo: 'reuniao', origem: 'gestor' })
+    expect((await api(A, A.super).post('/equipe/' + A.joao.id + '/finalizar')).status).toBeLessThan(300)
+    expect((await api(A, A.super).post('/equipe/' + A.pedro.id + '/iniciar', { tipo: 'pausa' })).status).toBe(404)
+    expect((await api(A, A.joao).post('/equipe/' + A.maria.id + '/iniciar', { tipo: 'pausa' })).status).toBe(403)
+  })
+})
+
 describe('catálogo de permissões', () => {
   const { PERMISSOES_POR_CODIGO, perfilTemPermissaoPorPadrao } = require('../helpers/permissoesCatalogo')
   const { PERMISSOES } = require('../services/disponibilidade/constantes')

@@ -1,6 +1,6 @@
 # 44 — Smart Status (Disponibilidade Inteligente dos atendentes)
 
-> Criado em 2026-12-01. **Não deployado. Migration `20261201120000_smart_status_disponibilidade.sql` NÃO aplicada em produção.**
+> Criado em 2026-12-01. Migration `20261201120000_smart_status_disponibilidade.sql` **aplicada em produção em 01/12/2026**; backend `c6b355c` no ar.
 
 ## 1. O que é
 
@@ -27,7 +27,7 @@ ficar "preso" quando religar. Tabelas ausentes (migration pendente) = desligado,
   `painelService` · `relatorioService` · `fuso` (estrito: sem fuso a volta é pulada) · `acesso` (escopo/permissões) · `suporte` (auditoria/emit)
 - `helpers/respostaAusenciaMarcador.js`, `controllers/webhookInbound/disponibilidadeInbound.js`
 - `routes/disponibilidadeRoutes.js` → **`/api/disponibilidade`** (sem alias legado)
-- Testes: `tests/smartStatus.test.js` (159) + `tests/helpers/disponibilidadeDb.js`. A MESMA suíte roda num
+- Testes: `tests/smartStatus.test.js` (165) + `tests/helpers/disponibilidadeDb.js`. A MESMA suíte roda num
   Postgres real descartável: `SMART_STATUS_TEST_PG=postgres://postgres@127.0.0.1:PORTA/banco npx jest tests/smartStatus.test.js`
   (**recria o schema `public`** — só aceita 127.0.0.1/localhost).
 
@@ -104,7 +104,17 @@ levando só "mudou" (nunca o tipo/motivo da ausência).
 - Conversa na fila sem responsável não recebe resposta automática (por definição).
 - Aviso de almoço/retorno exige o navegador aberto; a saudação de retorno espera até 24 h.
 
-## 11. Implantar / desligar / reverter
+## 11. Telas dizem o que acontece (revisão de 01/12)
+
+A tela nunca promete o que o servidor não faz. Ao mexer, preserve:
+- **Próximo almoço** = `proximosAlmocos` (7 dias, pula o já feito hoje, mostra o adiado). `janelasProximas` continua em
+  ontem/hoje/amanhã para o agendador: `diasAdiante` é só exibição.
+- **Aviso ao cliente** = `automacao_ativa` E tipo ligado. **Começa sozinho** = modo automático E `automacao_ativa` E
+  `permite_automatico` da empresa. **Texto** = o próprio só se `permite_mensagens_proprias`.
+- `sem_previsao: true` no início do almoço ignora o horário programado. `permite_prorrogar` é do GESTOR (vindo do atendente
+  é ignorado). `POST /equipe/:id/iniciar` coloca alguém em ausência e avisa a pessoa (`origem: 'gestor'`).
+
+## 12. Implantar / desligar / reverter
 
 1. **Banco primeiro:** rodar a migration no SQL Editor (aditiva, idempotente). 2. Deploy do backend. 3. Deploy do
 front (`npm run build`). 4. Ativar **uma** empresa piloto na tela.

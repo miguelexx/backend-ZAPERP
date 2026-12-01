@@ -106,6 +106,7 @@ async function iniciarAusencia({
   tipo: tipoRaw,
   retorno_previsto,
   duracao_min,
+  sem_previsao = false,
   rotulo: rotuloRaw,
   cor: corRaw,
   substituir = false,
@@ -119,7 +120,7 @@ async function iniciarAusencia({
   const { timezone } = await fusoDaEmpresa(company_id)
   let retorno = resolverRetorno({ retorno_previsto, duracao_min }, agora)
   // Almoço sem retorno informado: usa o término programado de hoje (em andamento ou por vir).
-  if (tipo === 'almoco' && !retorno) {
+  if (tipo === 'almoco' && !retorno && sem_previsao !== true) {
     const janela = janelasProximas(atendente.horarios, agora, timezone).find(
       (j) => j.fim.getTime() > agora.getTime() + MIN_MS && j.inicio.getTime() - agora.getTime() < 4 * 60 * MIN_MS
     )
@@ -193,7 +194,7 @@ async function iniciarAusencia({
     acao: 'ausencia_iniciada',
     detalhes: { tipo, origem, retorno_previsto: iso(data.retorno_previsto) },
   })
-  notificarMudanca(io, company_id, usuario_id, 'iniciada')
+  notificarMudanca(io, company_id, usuario_id, 'iniciada', { origem })
   return formatarSessao(data)
 }
 

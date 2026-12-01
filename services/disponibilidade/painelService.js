@@ -43,11 +43,51 @@ async function realinhar(p) {
   await sessoes.realinharAlmocoAutomatico(p).catch((e) => console.warn('[disponibilidade] realinhar:', e?.message || e))
 }
 
-/** Próximo almoço que ainda vale (hoje/amanhã), para exibição. */
-function proximoAlmoco(horarios, agora, timezone) {
-  const j = janelasProximas(horarios, agora, timezone).find((x) => x.fim.getTime() > agora.getTime())
-  return j ? { inicio: j.inicio.toISOString(), fim: j.fim.toISOString() } : null
+/**
+ * Próximo almoço de cada pessoa, para exibição (até 7 dias adiante). Pula o que já foi feito hoje
+ * e mostra o novo início de quem adiou.
+ * @param {Map<number, {horarios}>} atendentes
+ * @returns {Promise<Map<number, {inicio, fim, adiado}|null>>}
+ */
+async function proximosAlmocos(company_id, atendentes, agora, timezone) {
+  const candidatas = new Map()
+  for (const [id, a] of atendentes) {
+    candidatas.set(id, janelasProximas(a.horarios, agora, timezone, 7).filter((x) => x.fim.getTime() > agora.getTime()))
+  }
+  // Só as duas primeiras (hoje/amanhã) podem já estar tratadas.
+  const ids = [...candidatas].filter(([, l]) => l.length).map(([id]) => id)
+  const chaves = [...new Set([...candidatas.values()].flatMap((l) => l.slice(0, 2).map((j) => j.chave)))]
+  const periodos = new Map()
+  for (let i = 0; chaves.length && i < ids.length; i += 100) {
+    const { data, error } = await supabase
+      .from('disponibilidade_periodos')
+      .select('usuario_id, chave, consumido_em, adiado_ate')
+      .eq('company_id', company_id)
+      .in('usuario_id', ids.slice(i, i + 100))
+      .in('chave', chaves)
+      .limit(1000)
+    if (error) cfg.lancarSeNaoInstalado(error)
+    for (const p of data || []) periodos.set(`${Number(p.usuario_id)}|${p.chave}`, p)
+  }
+  const out = new Map()
+  for (const [id, lista] of candidatas) {
+    const j = lista.find((x) => !periodos.get(`${id}|${x.chave}`)?.consumido_em)
+    if (!j) {
+      out.set(id, null)
+      continue
+    }
+    const adiado = toMs(periodos.get(`${id}|${j.chave}`)?.adiado_ate)
+    const vale = Number.isFinite(adiado) && adiado > j.inicio.getTime()
+    out.set(id, { inicio: (vale ? new Date(adiado) : j.inicio).toISOString(), fim: j.fim.toISOString(), adiado: vale })
+  }
+  return out
 }
+
+async function proximoAlmocoDe(company_id, usuario_id, atendente, agora, timezone) {
+  return (await proximosAlmocos(company_id, new Map([[Number(usuario_id), atendente]]), agora, timezone)).get(Number(usuario_id))
+}
+
+const tiposComResposta = (a) => TIPO_IDS.filter((t) => a.mensagens[t]?.ativa === true)
 
 // ---------------------------------------------------------------------------
 // Minha disponibilidade
@@ -96,10 +136,12 @@ async function minhaDisponibilidade(user) {
     config: atendente.config,
     horarios: atendente.horarios,
     mensagens: atendente.mensagens,
-    proximo_almoco: proximoAlmoco(atendente.horarios, agora, fuso.timezone),
+    proximo_almoco: await proximoAlmocoDe(company_id, user.id, atendente, agora, fuso.timezone),
     textos_padrao: textosPadrao(config),
     variaveis: VARIAVEIS,
     max_mensagem: MAX_MENSAGEM,
+    modo_filas: config.modo_filas,
+    permite_mensagens_proprias: config.permite_mensagens_proprias,
     // O que a EMPRESA + o gestor deixam este atendente fazer (o backend confere de novo ao salvar).
     pode: {
       manual: config.permite_manual && resumo.permissoes.alterar,
@@ -145,6 +187,7 @@ async function iniciarMinha(user, body, { io = null } = {}) {
     tipo: body.tipo,
     retorno_previsto: body.retorno_previsto,
     duracao_min: body.duracao_min,
+    sem_previsao: body.sem_previsao === true,
     rotulo: body.rotulo,
     cor: body.cor,
     substituir: body.substituir === true,
@@ -221,11 +264,13 @@ async function painelEquipe(user) {
   ])
   const sessaoDe = new Map(ativas.map((s) => [Number(s.usuario_id), s]))
   const agora = new Date()
+  const almocos = await proximosAlmocos(company_id, atendentes, agora, fuso.timezone)
 
   const itens = usuarios.map((u) => {
     const a = atendentes.get(u.id)
     const s = sessoes.formatarSessao(sessaoDe.get(u.id))
-    const almoco = proximoAlmoco(a.horarios, agora, fuso.timezone)
+    const almoco = almocos.get(u.id) || null
+    const respostas = tiposComResposta(a)
     return {
       id: u.id,
       nome: u.nome,
@@ -241,7 +286,9 @@ async function painelEquipe(user) {
       modo: a.config.modo,
       automacao_ativa: a.config.automacao_ativa,
       bloqueado_gestor: a.config.bloqueado_gestor,
-      resposta_automatica: a.config.automacao_ativa && Object.values(a.mensagens).some((m) => m.ativa),
+      resposta_automatica: a.config.automacao_ativa && respostas.length > 0,
+      tipos_com_resposta: respostas,
+      dias_almoco: a.horarios.filter((h) => h.ativo).map((h) => ({ dia_semana: h.dia_semana, inicio: h.inicio, fim: h.fim })),
       mensagem_personalizada: Object.values(a.mensagens).some((m) => m.texto),
       clientes_aguardando: pendentes.get(u.id) || 0,
     }
@@ -253,6 +300,7 @@ async function painelEquipe(user) {
     ...base,
     fuso: { timezone: fuso.timezone, timezone_label: fuso.timezone_label },
     modo_filas: est.config.modo_filas,
+    permite_automatico: est.config.permite_automatico,
     indicadores: {
       total: itens.length,
       disponiveis: conta('disponivel'),
@@ -283,7 +331,10 @@ async function detalheAtendente(user, alvoId) {
   return {
     usuario: alvo,
     empresa_nome: emp?.data?.nome || '',
-    proximo_almoco: proximoAlmoco(atendente.horarios, new Date(), fuso.timezone),
+    proximo_almoco: await proximoAlmocoDe(company_id, alvo.id, atendente, new Date(), fuso.timezone),
+    ativo: moduloLigado() && config.instalado && config.ativo,
+    permite_automatico: config.permite_automatico,
+    permite_mensagens_proprias: config.permite_mensagens_proprias,
     config: atendente.config,
     horarios: atendente.horarios,
     mensagens: atendente.mensagens,
@@ -348,6 +399,7 @@ async function iniciarAusenciaDe(user, alvoId, body, { io = null } = {}) {
     tipo: body.tipo,
     retorno_previsto: body.retorno_previsto,
     duracao_min: body.duracao_min,
+    sem_previsao: body.sem_previsao === true,
     rotulo: body.rotulo,
     cor: body.cor,
     substituir: body.substituir === true,

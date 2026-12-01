@@ -95,9 +95,11 @@ function chaveData({ year, month, day }) {
 /**
  * Janelas de almoço em torno de `agora` (ontem, hoje e amanhã no fuso da empresa).
  * A chave usa a DATA em que a janela começa: mudar o horário no mesmo dia não cria outra.
+ * `diasAdiante` só cresce para EXIBIR o próximo almoço (na sexta à noite ele é na segunda); as
+ * decisões do agendador usam sempre o padrão.
  * @returns {Array<{chave: string, inicio: Date, fim: Date}>} em ordem
  */
-function janelasProximas(horarios, agora, timezone = FUSO_PADRAO) {
+function janelasProximas(horarios, agora, timezone = FUSO_PADRAO, diasAdiante = 1) {
   const porDia = new Map()
   for (const h of horarios || []) {
     if (!h || h.ativo === false) continue
@@ -110,7 +112,7 @@ function janelasProximas(horarios, agora, timezone = FUSO_PADRAO) {
   const hoje = partesNoFuso(agora.getTime(), timezone)
   const base = Date.UTC(hoje.year, hoje.month - 1, hoje.day)
   const out = []
-  for (const desloc of [-1, 0, 1]) {
+  for (let desloc = -1; desloc <= diasAdiante; desloc += 1) {
     const d = new Date(base + desloc * DIA_MS)
     const regra = porDia.get(d.getUTCDay())
     if (!regra) continue

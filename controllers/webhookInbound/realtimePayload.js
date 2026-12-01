@@ -46,6 +46,59 @@ function buildNovaMensagemPayload({ mensagemSalva, canon, convIdForEmit, fromMe,
   return emitPayload
 }
 
+/**
+ * Prévia do card a partir da mensagem que ACABOU de chegar, antes de ser gravada. A reabertura e a
+ * conversa nova são anunciadas antes do chatbot (que leva segundos) e do insert: sem ela o card
+ * nascia "Sem mensagens", com a data de criação da conversa. Sem `id` de propósito — é só prévia;
+ * a mensagem de verdade chega depois pelo `nova_mensagem`.
+ * null = nada que se possa mostrar (o webhook não grava "(mídia)" sem arquivo).
+ */
+const TIPO_PREVIA_POR_TYPE = {
+  image: 'imagem', document: 'arquivo', file: 'arquivo', audio: 'audio', ptt: 'voice', video: 'video',
+  sticker: 'sticker', location: 'location', contact: 'contact', poll: 'poll', product: 'product', order: 'order',
+}
+
+function buildPreviaInbound({ texto, type, criado_em, fileName, contactMeta, locationMeta, pollMeta }) {
+  const tipo = TIPO_PREVIA_POR_TYPE[String(type || '').toLowerCase()] || 'texto'
+  const textoLimpo = String(texto ?? '').trim()
+  if (String(type || '').toLowerCase() === 'reaction') return null
+  if (tipo === 'texto' && (!textoLimpo || textoLimpo === '(mídia)')) return null
+  const previa = {
+    texto: textoLimpo || '(mensagem)',
+    tipo,
+    criado_em: normalizarTimestampSemFusoAmbiguoParaApi(criado_em || new Date().toISOString()),
+    direcao: 'in',
+    fromMe: false,
+  }
+  if (fileName && tipo === 'arquivo') previa.nome_arquivo = fileName
+  if (tipo === 'contact' && contactMeta) previa.contact_meta = contactMeta
+  if (tipo === 'location' && locationMeta) previa.location_meta = locationMeta
+  if (tipo === 'poll' && pollMeta) previa.reply_meta = { poll: pollMeta }
+  return previa
+}
+
+/** `conversa_atualizada` ESCOPADO que acompanha a reabertura por mensagem do cliente. */
+function buildPreviaReaberturaPayload({ conversaRow, previa }) {
+  if (!conversaRow?.id || !previa) return null
+  const nome = String(conversaRow.nome_contato_cache || '').trim()
+  const foto = String(conversaRow.foto_perfil_contato_cache || '').trim()
+  return {
+    id: Number(conversaRow.id),
+    company_id: conversaRow.company_id,
+    departamento_id: conversaRow.departamento_id ?? null,
+    atendente_id: conversaRow.atendente_id ?? null,
+    status_atendimento: conversaRow.status_atendimento || 'aberta',
+    status_atendimento_real: conversaRow.status_atendimento || 'aberta',
+    exibir_badge_aberta: true,
+    tem_novas_mensagens: true,
+    lida: false,
+    ...(nome ? { nome_contato_cache: nome, contato_nome: nome } : {}),
+    ...(foto ? { foto_perfil_contato_cache: foto, foto_perfil: foto } : {}),
+    ultima_mensagem_preview: previa,
+    reordenar_suave: true,
+  }
+}
+
 function buildConversaAtualizadaPayload({
   convIdForEmit,
   convRow,
@@ -131,4 +184,9 @@ function buildConversaAtualizadaPayload({
   return convPayload
 }
 
-module.exports = { buildConversaAtualizadaPayload, buildNovaMensagemPayload }
+module.exports = {
+  buildConversaAtualizadaPayload,
+  buildNovaMensagemPayload,
+  buildPreviaInbound,
+  buildPreviaReaberturaPayload,
+}

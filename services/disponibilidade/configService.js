@@ -178,8 +178,8 @@ const CAMPOS_BOOL_USUARIO = ['automacao_ativa', 'retorno_automatico', 'lembrete_
 function validarPatchAtendente(body = {}, { gestor = false } = {}) {
   const config = {}
   for (const c of CAMPOS_BOOL_USUARIO) {
-    // A chave geral da pessoa é do gestor: vinda do próprio atendente é ignorada.
-    if (body[c] === undefined || (c === 'automacao_ativa' && !gestor)) continue
+    // Chave geral e permissão de prorrogar são do gestor: vindas do próprio atendente são ignoradas.
+    if (body[c] === undefined || (!gestor && ['automacao_ativa', 'permite_prorrogar'].includes(c))) continue
     if (typeof body[c] !== 'boolean') throw new DisponibilidadeError(`Valor inválido em ${c}.`)
     config[c] = body[c]
   }

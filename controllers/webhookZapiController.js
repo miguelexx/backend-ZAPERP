@@ -155,7 +155,8 @@ const { scheduleInboundCrmForward } = require('./webhookInbound/crmInboxInbound'
 // Resolução do remetente (membro) em grupos → controllers/webhookInbound/groupSender.js.
 const { resolveGroupSenderFields } = require('./webhookInbound/groupSender')
 // Construção pura dos payloads de realtime (conversa_atualizada + nova_mensagem) → webhookInbound/realtimePayload.js.
-const { buildConversaAtualizadaPayload, buildNovaMensagemPayload } = require('./webhookInbound/realtimePayload')
+const { buildConversaAtualizadaPayload, buildNovaMensagemPayload, buildPreviaInbound } = require('./webhookInbound/realtimePayload')
+const { emitirPreviaReabertura } = require('./webhookInbound/previaReabertura')
 // Persistência da mensagem inbound (mapeamento puro + insert/retries/23505) → webhookInbound/persistMensagem.js.
 const { applyInboundMediaFields, persistInboundMensagemRow, resolveEditedMensagemRow } = require('./webhookInbound/persistMensagem')
 // Reconciliação de eco fromMe no fluxo received → controllers/webhookInbound/fromMeReceivedReconcile.js.
@@ -1082,6 +1083,9 @@ exports.receberZapi = async (req, res) => {
     let conversa_id = null
     let departamento_id = null
     let departamentoIdAntesRealtime = null
+    /** Prévia da mensagem recebida para o card, antes de ela ser gravada (o chatbot roda antes). */
+    const previaInbound = () =>
+      buildPreviaInbound({ texto, type, criado_em, fileName, contactMeta, locationMeta, pollMeta })
     let setorRealtimeJaEmitido = false
     let isNewConversation = false
 
@@ -1302,12 +1306,14 @@ exports.receberZapi = async (req, res) => {
             unread_count: unreadInicial,
             tags: [],
           }
+          // A prévia só vai no emit ESCOPADO: o fallback abaixo é a sala da empresa inteira.
+          const previaNova = !fromMe && !isGroup ? previaInbound() : null
           const emittedNovaConversa = await emitirParaUsuariosQuePodemVerConversa(
             io,
             company_id,
             conversa_id,
             io.EVENTS?.NOVA_CONVERSA || 'nova_conversa',
-            novaConversaPayload
+            previaNova ? { ...novaConversaPayload, ultima_mensagem_preview: previaNova } : novaConversaPayload
           )
           if (!emittedNovaConversa && !isGroup) {
             io.to(`empresa_${company_id}`).emit(io.EVENTS?.NOVA_CONVERSA || 'nova_conversa', novaConversaPayload)
@@ -1526,6 +1532,7 @@ exports.receberZapi = async (req, res) => {
               })
               const io = req.app.get('io')
               if (io) {
+                await emitirPreviaReabertura({ io, company_id, conversaRow: reabertaAusencia, previa: previaInbound() })
                 emitReaberturaSemSetorRealtime({
                   io,
                   company_id,
@@ -1610,6 +1617,7 @@ exports.receberZapi = async (req, res) => {
               }
               const io = req.app.get('io')
               if (io) {
+                await emitirPreviaReabertura({ io, company_id, conversaRow: reaberta, previa: previaInbound() })
                 emitReaberturaSemSetorRealtime({
                   io,
                   company_id,
