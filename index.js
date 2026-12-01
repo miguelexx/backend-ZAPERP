@@ -313,6 +313,8 @@ server.listen(PORT, '0.0.0.0', () => {
     startAguardandoClienteMonitorScheduler(io)
     // Ranking gamificado (doc 42): abre/encerra ciclos semanais e anuncia o vencedor uma vez.
     require('./services/rankingGamificado/rankingGamificadoScheduler').startRankingGamificadoScheduler(io)
+    // Smart Status (doc 44): início/retorno automático das ausências. Sem empresa ativa, não faz nada.
+    require('./services/disponibilidade/scheduler').startDisponibilidadeScheduler(io)
     const { startDisparoWorker } = require('./workers/disparoWorker')
     startDisparoWorker(io)
     console.log('[WORKER] Disparo worker embutido na API (heartbeat + fila)')

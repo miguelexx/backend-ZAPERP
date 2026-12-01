@@ -1,4 +1,5 @@
 const supabase = require('../../config/supabase')
+const { ehRespostaAusencia } = require('../../helpers/respostaAusenciaMarcador')
 const { isMissingTableError, duplicateKeyError } = require('./errors')
 const { buildAlertaSemRespostaResetPatch } = require('./cycle')
 
@@ -149,6 +150,20 @@ async function fetchUltimaMensagem(company_id, conversa_id) {
     .limit(1)
     .maybeSingle()
   if (error) throw new Error(error.message)
+  // A resposta automática de ausência (Smart Status) não tira o cliente da espera: vale a
+  // mensagem anterior a ela. Só consulta de novo neste caso.
+  if (data && ehRespostaAusencia(data.texto)) {
+    const { data: anteriores, error: e2 } = await supabase
+      .from('mensagens')
+      .select('id, conversa_id, criado_em, direcao, texto')
+      .eq('company_id', company_id)
+      .eq('conversa_id', conversa_id)
+      .order('criado_em', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(20)
+    if (e2) throw new Error(e2.message)
+    return (anteriores || []).find((m) => !ehRespostaAusencia(m.texto)) || data
+  }
   return data || null
 }
 

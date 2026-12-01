@@ -16,6 +16,7 @@
  * Interage com `chatbotTriageService` (`looksLikeBotMessage` distingue msg de bot de msg humana).
  */
 const supabase = require('../config/supabase')
+const { ehEcoRespostaAusencia } = require('../helpers/respostaAusenciaMarcador')
 const { mapProviderSendResultComTransitoria, enviarSemEstourar } = require('./chat/outbound/providerResultMapper')
 const { getProvider } = require('./providers')
 const { resolveConversationProvider } = require('./chat/identity/conversationAddressService')
@@ -395,6 +396,10 @@ function buildWaitingForClientAfterOutboundPatch(conv, autorUsuarioIdOpt, aguard
 
 async function tryMarkWaitingAfterHumanOutbound({ company_id, conversa_id, texto, criado_em, autor_usuario_id, permitir_conteudo_sem_texto = false }) {
   if (!company_id || !conversa_id) return { marked: false, reason: 'missing_context' }
+  // Eco da resposta automática de ausência (Smart Status): o cliente continua esperando a pessoa.
+  if (autor_usuario_id == null && ehEcoRespostaAusencia(company_id, conversa_id, texto)) {
+    return { marked: false, reason: 'resposta_automatica_ausencia' }
+  }
   const ts = criado_em || new Date().toISOString()
   const { data: conv } = await supabase
     .from('conversas')

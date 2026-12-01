@@ -61,6 +61,8 @@ const {
 const {
   recalcularStatusPorUltimaMensagem,
 } = require('../services/atendimentoModoSimplesService')
+const { scheduleInboundDisponibilidade } = require('./webhookInbound/disponibilidadeInbound')
+const { reassinarEcoRespostaAusencia } = require('../helpers/respostaAusenciaMarcador')
 const { isEnabled, FLAGS } = require('../helpers/featureFlags')
 const {
   isMissingAguardandoCampanhaColumn,
@@ -1640,6 +1642,9 @@ exports.receberZapi = async (req, res) => {
       }
     }
 
+    // Smart Status (doc 44): eco da resposta automática que perdeu a assinatura no provedor.
+    if (fromMe && !isGroup && conversa_id) texto = reassinarEcoRespostaAusencia(company_id, conversa_id, texto)
+
     if (!isGroup && conversa_id) {
       if (!fromMe) {
         await clearWaitingForClient(company_id, conversa_id)
@@ -2790,6 +2795,22 @@ exports.receberZapi = async (req, res) => {
           console.error('❌ Erro Z-API ao sincronizar contato:', telefoneParaLog(syncPhone), e?.message || e)
         }
       }).catch(() => {})
+    }
+
+    // Smart Status (doc 44): resposta automática de ausência. Fire-and-forget, depois de a
+    // mensagem já estar gravada e anunciada → controllers/webhookInbound/disponibilidadeInbound.js
+    if (!fromMe && !isGroup && mensagemFoiInseridaPeloWebhook && !inboundReentregue && !skipReopenPorEcoFraco) {
+      scheduleInboundDisponibilidade({
+        companyId: company_id,
+        conversaId: convIdForEmit,
+        mensagem: mensagemSalva,
+        fromMe,
+        isGroup,
+        type,
+        phone,
+        payload,
+        io,
+      })
     }
 
     lastResult = { ok: true, conversa_id: convIdForEmit, mensagem_id: mensagemSalva?.id }

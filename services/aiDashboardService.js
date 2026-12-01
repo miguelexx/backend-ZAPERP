@@ -24,6 +24,7 @@
 // subia. Medido em 23/10/2026. Agora a chave so' e' exigida na 1a chamada.
 const { getClient: getOpenAiClient } = require('./openaiClient')
 const supabase = require('../config/supabase')
+const { restaurarClienteAguardando, semRespostaAusencia } = require('./disponibilidade/ultimaMensagem')
 const { getDisplayName } = require('../helpers/contactEnrichment')
 
 const { AI_MODEL, clampDays, chunkArray, normalizeOpenAiUsage, addUsage } = require('./aiDashboard/constants')
@@ -293,14 +294,15 @@ async function qMetricsOverview(company_id) {
   ])
 
   // 5) Mensagens dos últimos 90 dias para tempo médio 1ª resposta + SLA
-  const { data: msgRows, error: errMsg } = await supabase
+  const semAutomaticas = await semRespostaAusencia(company_id)
+  const { data: msgRows, error: errMsg } = await semAutomaticas(supabase
     .from('mensagens')
     .select('conversa_id, criado_em, direcao')
     .eq('company_id', company_id)
     .in('direcao', ['in', 'out'])
     .gte('criado_em', desde90d)
     .order('criado_em', { ascending: true })
-    .limit(10000)
+    .limit(10000))
   if (errMsg) throw errMsg
 
   const msgsByConv = buildMsgsByConv(msgRows)
@@ -365,14 +367,15 @@ async function qAtendenteSpeed(company_id, direction, days) {
   const atendenteByConv = new Map(convRows.map((c) => [c.id, c.atendente_id]))
 
   // Mensagens dessas conversas (limite seguro de 10k)
-  const { data: msgRows, error: errMsg } = await supabase
+  const semAutomaticas = await semRespostaAusencia(company_id)
+  const { data: msgRows, error: errMsg } = await semAutomaticas(supabase
     .from('mensagens')
     .select('conversa_id, criado_em, direcao')
     .eq('company_id', company_id)
     .in('conversa_id', convIds)
     .in('direcao', ['in', 'out'])
     .order('criado_em', { ascending: true })
-    .limit(10000)
+    .limit(10000))
   if (errMsg) throw errMsg
 
   const msgsByConv = buildMsgsByConv(msgRows)
@@ -501,7 +504,8 @@ async function qTempoMedioRespostaAtendente(company_id, usuarioNome, days, opts 
   }
 
   const convIds = convRows.map((c) => c.id)
-  let qMsgT = supabase
+  const semAutomaticas = await semRespostaAusencia(company_id)
+  let qMsgT = semAutomaticas(supabase
     .from('mensagens')
     .select('conversa_id, criado_em, direcao')
     .eq('company_id', company_id)
@@ -509,7 +513,7 @@ async function qTempoMedioRespostaAtendente(company_id, usuarioNome, days, opts 
     .in('direcao', ['in', 'out'])
     .gte('criado_em', desde)
     .order('criado_em', { ascending: true })
-    .limit(10000)
+    .limit(10000))
   if (ateExclusive) qMsgT = qMsgT.lt('criado_em', ateExclusive)
   const { data: msgRows, error: errMsg } = await qMsgT
   if (errMsg) throw errMsg
@@ -849,9 +853,14 @@ async function qSlaAlertas(company_id, limit = 10) {
 
   const now = Date.now()
   const alertas = []
+  // Resposta automática de ausência (Smart Status, doc 44) não tira o cliente da espera.
+  const ultimas = await restaurarClienteAguardando(
+    company_id,
+    new Map((convRows || []).filter((c) => c.mensagens?.[0]).map((c) => [Number(c.id), { ...c.mensagens[0] }]))
+  )
 
   for (const c of convRows || []) {
-    const lastMsg = Array.isArray(c.mensagens) ? c.mensagens[0] : null
+    const lastMsg = ultimas.get(Number(c.id)) || null
     if (!lastMsg || lastMsg.direcao !== 'in') continue
     const minutos = Math.floor((now - new Date(lastMsg.criado_em).getTime()) / 60000)
     if (minutos < slaMin) continue
@@ -916,14 +925,15 @@ async function qRankingTempoRespostaAtendentes(company_id, days, limit = 15) {
   const convIds = convRows.map((c) => c.id)
   const atendenteByConv = new Map(convRows.map((c) => [c.id, c.atendente_id]))
 
-  const { data: msgRows, error: errMsg } = await supabase
+  const semAutomaticas = await semRespostaAusencia(company_id)
+  const { data: msgRows, error: errMsg } = await semAutomaticas(supabase
     .from('mensagens')
     .select('conversa_id, criado_em, direcao')
     .eq('company_id', company_id)
     .in('conversa_id', convIds)
     .in('direcao', ['in', 'out'])
     .order('criado_em', { ascending: true })
-    .limit(10000)
+    .limit(10000))
   if (errMsg) throw errMsg
 
   const msgsByConv = buildMsgsByConv(msgRows)
@@ -1442,9 +1452,10 @@ async function qRelatorioProdutividadeAtendentes(company_id, days, opts = {}) {
   }
 
   const convIdsTempo = convPeriodo.map((c) => c.id).slice(0, 4000)
+  const semAutomaticas = await semRespostaAusencia(company_id)
   const msgTempo = []
   for (const part of chunkArray(convIdsTempo, 400)) {
-    let qT = supabase
+    let qT = semAutomaticas(supabase
       .from('mensagens')
       .select('conversa_id, criado_em, direcao')
       .eq('company_id', company_id)
@@ -1452,7 +1463,7 @@ async function qRelatorioProdutividadeAtendentes(company_id, days, opts = {}) {
       .in('direcao', ['in', 'out'])
       .gte('criado_em', desde)
       .order('criado_em', { ascending: true })
-      .limit(4000)
+      .limit(4000))
     if (fxEx) qT = qT.lt('criado_em', fxEx)
     const { data, error } = await qT
     if (error) throw error

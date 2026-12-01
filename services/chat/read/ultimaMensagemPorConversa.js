@@ -21,6 +21,7 @@
  * E o embed.
  */
 const supabase = require('../../../config/supabase')
+const { restaurarClienteAguardando } = require('../../disponibilidade/ultimaMensagem')
 
 /** Evita URL/query enorme em `.in()` quando há muitas conversas abertas. */
 const CONV_ID_IN_CHUNK = 120
@@ -71,7 +72,8 @@ async function listUltimaMensagemPorConversa(companyId, conversationIds, opts = 
       map.set(cid, { ...ultima, conversa_id: cid })
     }
   }
-  return map
+  // Resposta automática de ausência não é resposta: o cliente segue esperando (Smart Status, doc 44).
+  return restaurarClienteAguardando(companyId, map)
 }
 
 module.exports = { listUltimaMensagemPorConversa, CONV_ID_IN_CHUNK }

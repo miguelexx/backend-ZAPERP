@@ -1,4 +1,5 @@
 const supabase = require('../../config/supabase')
+const { ehRespostaAusencia } = require('../../helpers/respostaAusenciaMarcador')
 const { getDisplayName } = require('../../helpers/contactEnrichment')
 const ExcelJS = require('exceljs')
 const PDFDocument = require('pdfkit')
@@ -61,7 +62,8 @@ async function buildRelatorioConversas(company_id, filters = {}) {
   const ultimaPorConversa = {}
   const ultimaInPorConversa = {}
   ;(mensagens || []).forEach(m => {
-    if (!ultimaPorConversa[m.conversa_id]) ultimaPorConversa[m.conversa_id] = m
+    // Resposta automática de ausência (Smart Status) não conta como resposta ao cliente.
+    if (!ultimaPorConversa[m.conversa_id] && !ehRespostaAusencia(m.texto)) ultimaPorConversa[m.conversa_id] = m
     if (m.direcao === 'in' && !ultimaInPorConversa[m.conversa_id]) ultimaInPorConversa[m.conversa_id] = m
   })
 

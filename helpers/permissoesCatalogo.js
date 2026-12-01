@@ -71,7 +71,19 @@ const PERMISSOES_CATALOGO = [
   // desaparece em silêncio (é o que acontece hoje com dashboard_acessar e similares).
   { codigo: 'orcamentos.ver', nome: 'Ver orçamentos', descricao: 'Abrir o orçamento na conversa e consultar produtos e clientes do ERP', categoria: 'Orçamentos', perfis: ['admin', 'supervisor', 'atendente'] },
   { codigo: 'orcamentos.criar', nome: 'Criar orçamento no ERP', descricao: 'Confirmar e gravar o orçamento no ERP', categoria: 'Orçamentos', perfis: ['admin', 'supervisor', 'atendente'] },
-  { codigo: 'orcamentos.ver_historico_empresa', nome: 'Ver histórico da empresa', descricao: 'Ver orçamentos de toda a empresa, não só os das próprias conversas', categoria: 'Orçamentos', perfis: ['admin', 'supervisor'] }
+  { codigo: 'orcamentos.ver_historico_empresa', nome: 'Ver histórico da empresa', descricao: 'Ver orçamentos de toda a empresa, não só os das próprias conversas', categoria: 'Orçamentos', perfis: ['admin', 'supervisor'] },
+
+  // --- DISPONIBILIDADE (Smart Status, doc 44) ---
+  // Só têm efeito em empresa com o Smart Status ativo. Códigos pontilhados (ver nota acima).
+  { codigo: 'disponibilidade.ver', nome: 'Ver a própria disponibilidade', descricao: 'Abrir "Minha disponibilidade" na tela de atendimento', categoria: 'Disponibilidade', perfis: ['admin', 'supervisor', 'atendente'] },
+  { codigo: 'disponibilidade.alterar', nome: 'Alterar a própria disponibilidade', descricao: 'Iniciar, prorrogar e encerrar as próprias ausências', categoria: 'Disponibilidade', perfis: ['admin', 'supervisor', 'atendente'] },
+  { codigo: 'disponibilidade.horarios', nome: 'Configurar os próprios horários', descricao: 'Definir almoço, modo automático, lembretes e resposta automática', categoria: 'Disponibilidade', perfis: ['admin', 'supervisor', 'atendente'] },
+  { codigo: 'disponibilidade.mensagens', nome: 'Personalizar respostas automáticas', descricao: 'Escrever as próprias mensagens de ausência', categoria: 'Disponibilidade', perfis: ['admin', 'supervisor', 'atendente'] },
+  { codigo: 'disponibilidade.equipe_ver', nome: 'Ver disponibilidade da equipe', descricao: 'Painel com a disponibilidade dos atendentes dos seus setores', categoria: 'Disponibilidade', perfis: ['admin', 'supervisor'] },
+  { codigo: 'disponibilidade.equipe_gerenciar', nome: 'Gerenciar disponibilidade da equipe', descricao: 'Editar horários e mensagens e finalizar ausências dos atendentes', categoria: 'Disponibilidade', perfis: ['admin', 'supervisor'] },
+  { codigo: 'disponibilidade.regras', nome: 'Configurar regras de disponibilidade', descricao: 'Ativar o Smart Status e definir as regras da empresa', categoria: 'Disponibilidade', perfis: ['admin'] },
+  { codigo: 'disponibilidade.historico', nome: 'Consultar histórico de disponibilidade', descricao: 'Ver o histórico e os indicadores de ausências', categoria: 'Disponibilidade', perfis: ['admin', 'supervisor'] },
+  { codigo: 'disponibilidade.exportar', nome: 'Exportar histórico de disponibilidade', descricao: 'Baixar o histórico de ausências em CSV', categoria: 'Disponibilidade', perfis: ['admin', 'supervisor'] }
 ]
 
 const PERMISSOES_POR_CODIGO = Object.fromEntries(

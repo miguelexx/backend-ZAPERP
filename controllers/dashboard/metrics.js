@@ -1,4 +1,5 @@
 const supabase = require('../../config/supabase')
+const { semRespostaAusencia } = require('../../services/disponibilidade/ultimaMensagem')
 const slaCalculationService = require('../../services/slaCalculationService')
 const { isEnabled, FLAGS } = require('../../helpers/featureFlags')
 const { todaySaoPauloDateKey } = require('./helpers')
@@ -216,12 +217,13 @@ async function metricsAvancadas(req, res) {
       .sort((a, b) => b[1] - a[1])[0]?.[0] || null
 
     const hojeMenos24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
-    const { data: msgs24h } = await supabase
+    const semAutomaticas = await semRespostaAusencia(company_id)
+    const { data: msgs24h } = await semAutomaticas(supabase
       .from('mensagens')
       .select('conversa_id, direcao, criado_em')
       .eq('company_id', company_id)
       .gte('criado_em', hojeMenos24h)
-      .in('direcao', ['in', 'out'])
+      .in('direcao', ['in', 'out']))
 
     const convsComIn24h = new Set()
     const convsComOut24h = new Set()

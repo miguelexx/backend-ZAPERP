@@ -12,6 +12,7 @@
  */
 
 const supabase = require('../config/supabase')
+const { ehRespostaAusencia } = require('../helpers/respostaAusenciaMarcador')
 const { blocksTriage, createTriageSendGuard } = require('./triageConversationGuard')
 const { isUltramsgNumericQueueId, isRealWhatsAppId } = require('../helpers/whatsappMessageIdHelper')
 const { mapProviderSendResult } = require('./chat/outbound/providerResultMapper')
@@ -881,6 +882,8 @@ async function wasOptionSelectedForConversa(supabaseClient, company_id, conversa
 function looksLikeBotMessage(texto, config) {
   const t = String(texto || '').trim()
   if (!t) return false
+  // Resposta automática de ausência (Smart Status, doc 44): nunca é fala do atendente.
+  if (ehRespostaAusencia(t)) return true
   const lower = t.toLowerCase()
   // Padrões típicos do bot
   if (lower.includes('opção inválida') || lower.includes('opcao invalida')) return true
@@ -1020,7 +1023,7 @@ async function hasHumanIntervenedRecently(supabaseClient, company_id, conversa_i
       .limit(40)
 
     if (!ultimas || ultimas.length === 0) return false
-    const ultimaOut = ultimas.find((m) => m.direcao === 'out' && !isInternalNoteRow(m))
+    const ultimaOut = ultimas.find((m) => m.direcao === 'out' && !isInternalNoteRow(m) && !ehRespostaAusencia(m.texto))
     if (!ultimaOut) return false
     if (looksLikeBotMessage(ultimaOut.texto, config)) return false
     return true
@@ -1232,6 +1235,10 @@ async function transferToDepartment(supabaseClient, company_id, conversa_id, dep
         .eq('departamento_id', depId)
         .eq('ativo', true)
       userIds = (usuariosLegado || []).map((u) => u.id).filter(Boolean)
+    }
+    // Smart Status (doc 44): ausentes podem sair do sorteio. Desligado/'manter' = lista intacta.
+    if (userIds.length > 0) {
+      userIds = await require('./disponibilidade/filaPolicy').filtrarUsuariosParaDistribuicao(company_id, userIds)
     }
     if (userIds.length > 0) {
       let escolhido = null

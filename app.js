@@ -342,6 +342,8 @@ const disparoRoutes = require('./routes/disparoRoutes')
 const comunidadeRoutes = require('./routes/comunidadeRoutes')
 // Ranking gamificado de atendentes (doc 42) — só sob /api (rota nova, sem alias legado).
 const rankingRoutes = require('./routes/rankingRoutes')
+// Smart Status — disponibilidade dos atendentes (doc 44) — só sob /api.
+const disponibilidadeRoutes = require('./routes/disponibilidadeRoutes')
 
 // Webhooks já registrados antes do CORS (evita 403 Origin)
 app.use('/dashboard', apiLimiter, dashboardRoutes)
@@ -408,6 +410,7 @@ api.use('/helpdesk', helpDeskRoutes)
 api.use('/crm', crmSsoRoutes)
 api.use('/disparo', disparoRoutes)
 api.use('/ranking', rankingRoutes)
+api.use('/disponibilidade', disponibilidadeRoutes)
 app.use('/api', apiLimiter, api)
 
 // =====================================================

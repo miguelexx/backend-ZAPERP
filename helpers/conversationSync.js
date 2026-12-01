@@ -167,6 +167,15 @@ async function mergeConversasIntoCanonico(supabaseClient, company_id, canonicalI
     await supabaseClient.from('atendimentos').update({ conversa_id: canonicalNumber }).in('conversa_id', safeDupIds).eq('company_id', company_id)
     await supabaseClient.from('historico_atendimentos').update({ conversa_id: canonicalNumber }).in('conversa_id', safeDupIds)
     await supabaseClient.from('conversa_unreads').update({ conversa_id: canonicalNumber }).in('conversa_id', safeDupIds).eq('company_id', company_id)
+    // Smart Status (doc 44): leva junto o controle de "já respondi nesta ausência" e as pendências
+    // (a exclusão abaixo os apagaria em cascata). Conflito = a canônica já tem a sua: fica a dela.
+    for (const tabela of ['disponibilidade_respostas', 'disponibilidade_atendimentos']) {
+      for (const dupId of safeDupIds) {
+        try {
+          await supabaseClient.from(tabela).update({ conversa_id: canonicalNumber }).eq('conversa_id', dupId).eq('company_id', company_id)
+        } catch (_) { /* tabela ausente ou conflito: o merge segue */ }
+      }
+    }
     const del = await supabaseClient.from('conversas').delete().in('id', safeDupIds).eq('company_id', company_id)
     if (del.error) {
       await supabaseClient.from('conversas')

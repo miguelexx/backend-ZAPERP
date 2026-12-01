@@ -5,6 +5,8 @@
  */
 const crypto = require('crypto')
 const supabase = require('../config/supabase')
+const { restaurarClienteAguardando } = require('../services/disponibilidade/ultimaMensagem')
+const { ehRespostaAusencia } = require('../helpers/respostaAusenciaMarcador')
 const {
   DEFAULT_CHATBOT_CONFIG,
   validateChatbotConfig,
@@ -128,6 +130,8 @@ exports.timeoutInatividadeChatbot = async (req, res) => {
 
         // Só encerra se a ÚLTIMA mensagem foi do BOT (out) = cliente não respondeu
         if (ultima.direcao !== 'out') continue
+        // Resposta automática de ausência (Smart Status): quem está devendo é o atendente — nunca encerrar.
+        if (ehRespostaAusencia(ultima.texto)) continue
         if (new Date(ultima.criado_em) > limite) continue
 
         // Exceção: se a última msg do bot foi "fora do horário", não encerra
@@ -280,6 +284,13 @@ exports.timeoutInatividade = async (req, res) => {
       ;(ultimasMsg || []).forEach((m) => {
         if (!ultimaPorConversa[m.conversa_id]) ultimaPorConversa[m.conversa_id] = m
       })
+      // Smart Status (doc 44): a resposta automática de ausência não conta como resposta — sem
+      // isto, o timeout deixaria de devolver à fila uma conversa que segue sem atendimento.
+      const ultimas = await restaurarClienteAguardando(
+        emp.id,
+        new Map(Object.values(ultimaPorConversa).map((m) => [Number(m.conversa_id), m]))
+      )
+      for (const [id, m] of ultimas) ultimaPorConversa[id] = m
 
       const limite = new Date(Date.now() - min * 60 * 1000)
 

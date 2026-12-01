@@ -4,6 +4,8 @@ Sincronização manual da agenda (2026-09-02): [análise, correções e testes](
 
 Ranking gamificado de atendentes (2026-11-19): [doc 42](ai-handoff/42-RANKING-GAMIFICADO.md). Conta `atendimentos.acao='encerrou'` por quem encerrou (mesma regra da Supervisão — não criar contador paralelo). Migration `20261119120000` **NÃO aplicada**; código tolera ausência.
 
+Smart Status — disponibilidade dos atendentes (2026-12-01): [doc 44](ai-handoff/44-SMART-STATUS-DISPONIBILIDADE.md). Desligado por padrão. A resposta automática leva assinatura invisível: **leia o §4 antes de mexer em "última mensagem" ou "humano × robô"**. Migration `20261201120000` **NÃO aplicada**; código tolera ausência.
+
 Múltiplos números WHAPI por empresa (2026-09-12): [guia da frente](ai-handoff/28-MULTIPLOS-NUMEROS-WHAPI.md). A fundação multi-instância (`whatsapp_instances` + `whatsapp_instance_id` em conversas/mensagens + roteamento por instância) **já existe e é provider-agnóstica** — é finalização/ativação, não projeto novo. Bloqueio #1 = migrations aplicadas + deploy (PENDENTE DE VALIDAÇÃO). Ver doc 28 §5/§7.
 
 > Contexto compacto para IAs começarem sem redescobrir o sistema.  
