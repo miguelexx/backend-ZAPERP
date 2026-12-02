@@ -5,6 +5,9 @@ const crypto = require('crypto')
 const wmAssistenteService = require('../services/wm/wmAssistenteService')
 const wmOrcamentoService = require('../services/wm/wmOrcamentoService')
 const wmOrcamentoHistoricoService = require('../services/wm/wmOrcamentoHistoricoService')
+const orcamentoPdfService = require('../services/wm/orcamentoPdfService')
+const { ESTADOS: ESTADOS_OPERACAO } = require('../services/wm/wmOrcamentoStateMachine')
+const wmIntegrationConfigService = require('../services/wm/wmIntegrationConfigService')
 const { usuarioTemPermissao } = require('../helpers/permissoesService')
 const {
   validarConsultarProdutosBody,
@@ -45,6 +48,8 @@ const CODIGO_DADOS_INVALIDOS = 'ORCAMENTO_DADOS_INVALIDOS'
 const CODIGO_CONVERSA_NEGADA = 'ORCAMENTO_CONVERSA_NEGADA'
 const CODIGO_CONVERSA_NAO_INDIVIDUAL = 'ORCAMENTO_CONVERSA_NAO_INDIVIDUAL'
 const CODIGO_ERRO_INTERNO = 'ORCAMENTO_ERRO_INTERNO'
+/** Pedido de PDF para operação que não é um orçamento criado (ver `baixarPdf`). */
+const CODIGO_PDF_INDISPONIVEL = 'ORCAMENTO_PDF_INDISPONIVEL'
 
 function novoRequestId() {
   try { return crypto.randomUUID() } catch { return `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}` }
@@ -636,10 +641,87 @@ async function listarHistorico(req, res) {
   }
 }
 
+/**
+ * `GET /api/orcamentos/:operacaoId/pdf` — o orçamento em papel, para o cliente.
+ *
+ * ISOLAMENTO: não abre nenhum caminho novo de leitura. Usa o MESMO
+ * `wmOrcamentoService.obterOperacao` do `GET /:operacaoId`, que já filtra `company_id` e
+ * devolve 404 para operação de outra empresa — a superfície de acesso continua sendo uma só.
+ *
+ * SÓ PARA ORÇAMENTO QUE EXISTE (`CRIADO`). Nos outros estados o PDF seria um documento
+ * afirmando um número que o ERP não confirmou:
+ *   · `PREPARADO`/`EXPIRADO`  → ainda não foi criado;
+ *   · `FALHA_SEGURA`          → não foi criado;
+ *   · `INCERTO`               → **pode** ter sido criado, e é exatamente por isso que não se
+ *                               imprime: entregar ao cliente um papel de um orçamento que
+ *                               talvez não exista é pior que não entregar nada (D10).
+ *
+ * Responde o BINÁRIO, não o envelope JSON do módulo — quem chama pede um arquivo. O erro,
+ * esse sim, continua no envelope de sempre, porque é a tela que vai mostrá-lo.
+ */
+async function baixarPdf(req, res) {
+  const requestId = novoRequestId()
+  const operacao_id = lerUuidDeRota(req.params?.operacaoId)
+  if (!operacao_id) {
+    return responderErroLocal(res, {
+      status: 404,
+      codigo: wmOrcamentoService.CODIGOS.PREPARACAO_NAO_ENCONTRADA,
+      mensagem: wmOrcamentoService.MENSAGENS[wmOrcamentoService.CODIGOS.PREPARACAO_NAO_ENCONTRADA],
+      requestId,
+    })
+  }
+
+  try {
+    const r = await wmOrcamentoService.obterOperacao({
+      company_id: req.user?.company_id,
+      operacao_id,
+      requestId,
+    })
+    if (!r?.ok) return responderServico(res, r, requestId)
+
+    const operacao = r.resultado
+    if (operacao?.estado !== ESTADOS_OPERACAO.CRIADO) {
+      return responderErroLocal(res, {
+        status: 409,
+        codigo: CODIGO_PDF_INDISPONIVEL,
+        mensagem:
+          operacao?.estado === ESTADOS_OPERACAO.INCERTO
+            ? 'Este orçamento não teve a criação confirmada. Procure o suporte antes de enviar qualquer arquivo ao cliente.'
+            : 'Este orçamento ainda não foi criado no sistema da empresa, então não há arquivo para enviar.',
+        requestId,
+      })
+    }
+
+    // Nome da loja para o cabeçalho do papel. Vem do service (a 3A não fala com o banco) e,
+    // se faltar, o PDF sai sem o nome em vez de não sair.
+    const empresaNome = await wmIntegrationConfigService.obterNomeEmpresa(req.user?.company_id)
+    const pdf = await orcamentoPdfService.gerarPdfOrcamento({ operacao, empresaNome })
+    const nome = orcamentoPdfService.nomeArquivoPdf(operacao)
+
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Length', String(pdf.length))
+    res.setHeader('Content-Disposition', `attachment; filename="${nome}"`)
+    // O arquivo nomeia um orçamento de um cliente: não fica em cache de proxy nem do navegador.
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('X-Request-Id', requestId)
+    return res.status(200).end(pdf)
+  } catch (err) {
+    console.error('[wmOrcamentos] pdf falha inesperada', requestId, err?.message || err)
+    return responderErroLocal(res, {
+      status: 503,
+      codigo: CODIGO_ERRO_INTERNO,
+      mensagem: 'Não foi possível gerar o arquivo do orçamento agora.',
+      requestId,
+    })
+  }
+}
+
 module.exports = {
   CODIGO_DADOS_INVALIDOS,
   CODIGO_CONVERSA_NEGADA,
   CODIGO_CONVERSA_NAO_INDIVIDUAL,
+  CODIGO_PDF_INDISPONIVEL,
+  baixarPdf,
   consultarProdutos,
   consultarClientes,
   consultarVendedores,

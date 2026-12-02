@@ -814,6 +814,59 @@ mantendo o original). Detector mecânico do Impeccable: zero achados.
 **Testes:** `scripts/test-orcamento-frontend.mjs` — 1219 asserções, 11 delas novas, provando que o
 que some no celular some do DOM e que o desktop continua idêntico. Suíte Node inteira: 62/62.
 
+#### O orçamento em ARQUIVO — 02/12/2026 (**não deployado**)
+
+A Sessão 6 entrega o resumo em TEXTO. O cliente que precisa encaminhar para o chefe, imprimir na
+obra ou anexar num e-mail precisa de PAPEL — então agora a tela de resultado também produz um PDF.
+
+**Rota:** `GET /api/orcamentos/:operacaoId/pdf` · permissão `orcamentos.ver` (gerar o papel não
+escreve no ERP) · declarada **antes** de `GET /:operacaoId` no router, senão `/:operacaoId` casa
+`abc/pdf` e o PDF nunca é alcançado.
+
+**Só estado `CRIADO`.** Nos outros é 409 `ORCAMENTO_PDF_INDISPONIVEL`. O caso que manda na regra é
+o `INCERTO`: ele **pode** ter sido criado, e um papel afirmando um número que talvez não exista no
+Icthus é pior que não entregar nada (D10). A mensagem do 409 para `INCERTO` manda procurar o
+suporte, como a tela de incerto.
+
+**Nada é recalculado, nada é consultado.** O PDF é remontado do que já está gravado em
+`wm_orcamento_operacoes`: número/cliente/vendedor/total do `wm_resultado_sanitizado` (o 200 da
+criação) e as LINHAS da `previa_sanitizada` (§10 — o 200 não traz itens). Por isso ele funciona
+depois de um F5, com o sincronizador da loja desligado e meses depois, a partir do histórico. A
+única conta do módulo é o desconto, feita em **centavos inteiros** a partir das strings decimais
+(float numa fatura é como se descobre, tarde, que o papel não fecha com o sistema).
+
+**A formatação espelha a tela.** `services/wm/orcamentoPdfService.js` porta a régua de
+`frontend/src/conversa/orcamento/orcamentoFormat.js`: moeda em pt-BR com 2 casas (inclusive o
+espaço NÃO SEPARÁVEL que o `Intl` põe depois de "R$") e quantidade como o decimal exato sem casas
+vazias (`"10.000"` → `10 UN`). Mexer numa sem mexer na outra faz a bolha e o anexo discordarem na
+frente do cliente.
+
+**O envio segue a regra da Sessão 6: o drawer não envia nada.** "Enviar PDF" baixa o arquivo e o
+entrega ao composer pelo MESMO caminho de arrastar-e-soltar (`handleIncomingFiles`), onde ele vira
+anexo pendente com as guardas que já existem (tipo bloqueado, 32 MB, conversa não assumida). Quem
+aperta enviar é o atendente. No **avulso** (sem conversa) o mesmo arquivo vira download, e no
+**histórico** (Integrações → Orçamentos) o detalhe ganhou "Baixar PDF" para orçamento já gravado.
+
+**O que NÃO entra no papel:** estoque (informação de venda, não do cliente), `operacao_id`,
+`comando_id`, telefone autorizado e carimbos de sincronização. O código do produto fica — é por ele
+que a loja confere o pedido no balcão.
+
+**Arquivos:** `services/wm/orcamentoPdfService.js` (novo, só desenho — não fala com banco nem com a
+WM) · `controllers/wmOrcamentosController.js` (`baixarPdf`) · `routes/wmOrcamentosRoutes.js` ·
+`services/wm/wmIntegrationConfigService.js` (`obterNomeEmpresa` — a 3A não acessa o Supabase
+direto, regra provada em `tests/wmOrcamentosIsolamento.test.js`) · front:
+`api/wmOrcamentosService.js` (`baixarPdfOrcamento`, que **relê o corpo de erro** porque
+`responseType: "blob"` transforma o envelope em binário), `OrcamentoResultado.jsx`,
+`OrcamentoDrawer.jsx`, `ConversaViewOverlays.jsx`, `ConversaView.jsx`,
+`integracoes/OrcamentoDetalheDrawer.jsx`.
+
+**Rótulos:** a ação principal virou **"Enviar resumo"** (era "Enviar ao cliente"): com duas saídas
+lado a lado, "ao cliente" não distinguia nada — as duas vão ao cliente.
+
+**Testes:** `tests/wmOrcamentoPdf.test.js` (20) — estado, isolamento, desconto em centavos,
+formatação, PDF de verdade (`%PDF`), nome ASCII e nenhum identificador interno no arquivo. Suíte WM
+inteira: 456/456. Frontend: 1225 asserções (5 novas) e 69/69 scripts Node.
+
 ### Sessão 6 — Criação — **IMPLEMENTADA (21/10), NÃO DEPLOYADA**
 
 Confirmação, criação idempotente, tela de resultado e resumo por template fixo com os dados oficiais

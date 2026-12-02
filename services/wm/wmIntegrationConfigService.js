@@ -103,6 +103,36 @@ async function obterTelefoneAutorizado(companyId) {
 }
 
 /**
+ * Nome da empresa, para o CABEÇALHO do orçamento em PDF.
+ *
+ * Mora aqui, e não no controller, pela regra do módulo (provada em
+ * `tests/wmOrcamentosIsolamento.test.js`): nenhum arquivo da 3A fala com o Supabase direto, a
+ * leitura é sempre de um service. É também o lugar certo por conteúdo — é um dado da empresa
+ * lido por `company_id`, como todo o resto deste arquivo.
+ *
+ * Falhar aqui NÃO pode impedir o arquivo: um orçamento sem o nome da loja no topo ainda é um
+ * orçamento válido, com número, itens e total. Por isso devolve `''` em vez de propagar.
+ *
+ * @param {number} companyId
+ * @returns {Promise<string>}
+ */
+async function obterNomeEmpresa(companyId) {
+  const cid = Number(companyId)
+  if (!Number.isFinite(cid) || cid <= 0) return ''
+  try {
+    const { data, error } = await supabase
+      .from('empresas')
+      .select('nome')
+      .eq('id', cid)
+      .maybeSingle()
+    if (error) return ''
+    return typeof data?.nome === 'string' ? data.nome.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
  * Cria ou atualiza o vínculo da empresa. Provisionamento é operação confiável, não admin de
  * tenant (seção 4 do doc 36) — esta função não é exposta por rota nesta sessão.
  *
@@ -209,6 +239,7 @@ module.exports = {
   obterConfigInterna,
   obterConfigPublica,
   obterTelefoneAutorizado,
+  obterNomeEmpresa,
   salvarConfig,
   registrarValidacao,
 }

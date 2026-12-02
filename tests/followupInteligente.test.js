@@ -1347,6 +1347,24 @@ describe('API', () => {
     expect((await api(A, A.admin).put('/config', b)).status).toBe(400)
     expect(await banco.ler('followup_config')).toHaveLength(0)
   })
+  test.each([['*', true], ['todas', true], [' 5, * ', true], ['', false], ['9999', false], ['*abc', false]])('liberação do servidor "%s" → %s', (valor, esperado) => {
+    process.env.FOLLOWUP_ENVIO_REAL_COMPANY_IDS = valor
+    expect(gate.envioRealLiberado(A.id)).toBe(esperado)
+  })
+  test('com * a empresa escolhe o envio real na tela e envia; a que não escolheu continua em observação', async () => {
+    process.env.FOLLOWUP_ENVIO_REAL_COMPANY_IDS = '*'
+    await ligar(A, { modo: 'observacao' })
+    await ligar(B, { modo: 'observacao' })
+    expect((await api(A, A.admin).put('/config', { modo: 'real' })).status).toBe(200)
+    expect((await api(B, B.admin).get('')).body.envio_real_liberado).toBe(true)
+    for (const e of [A, B]) await orcamento(e, await novaConversa(e), { ha: HORA })
+    await ciclo()
+    for (const a of [...(await acomps(A)), ...(await acomps(B))]) await vencer(a)
+    await ciclo()
+    expect((await unico(A)).estado).toBe('enviado')
+    expect((await unico(B)).estado).toBe('simulado')
+    expect(mockProvider.sendText).toHaveBeenCalledTimes(1)
+  })
   test('modo real sem liberação do servidor: 409', async () => {
     process.env.FOLLOWUP_ENVIO_REAL_COMPANY_IDS = ''
     const r = await api(A, A.admin).put('/config', { modo: 'real' })

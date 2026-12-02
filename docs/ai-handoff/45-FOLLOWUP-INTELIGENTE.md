@@ -14,7 +14,7 @@ cancela e avisa o vendedor. Se não, envia **uma** mensagem. Não consulta o ERP
 |---|---|---|
 | Servidor | `FOLLOWUP_ENABLED=true` no `.env` + restart | **desligado** em todas as empresas |
 | Empresa | `followup_config.ativo` + módulo de orçamento ativo + atendente em `followup_usuario` | tudo desligado |
-| Envio real | `modo='real'` **e** id em `FOLLOWUP_ENVIO_REAL_COMPANY_IDS` | **observação**: registra o que enviaria, nada sai |
+| Envio real | `modo='real'` **e** id em `FOLLOWUP_ENVIO_REAL_COMPANY_IDS` (ou `*` = todas) | **observação**: registra o que enviaria, nada sai |
 
 O que foi criado em observação nunca é enviado depois (o modo fica gravado no acompanhamento). Ligar regrava
 `ativado_em`: orçamento criado ou enviado antes disso não entra. Desligar cancela os programados na mesma transação.
@@ -113,7 +113,8 @@ o backend) e `e2e/followup-local-mock.spec.js`.
 
 1. Migration no SQL Editor (aditiva, idempotente). 2. Backend com `FOLLOWUP_ENABLED=true` e
 `FOLLOWUP_ENVIO_REAL_COMPANY_IDS` **vazio**. 3. Frontend. 4. Empresa 1: escolher atendentes e ativar (observação).
-5. Conferir por alguns dias; depois `FOLLOWUP_ENVIO_REAL_COMPANY_IDS=1` + restart e escolher "Envio real".
+5. Conferir por alguns dias; depois `FOLLOWUP_ENVIO_REAL_COMPANY_IDS=1` (ou `*` para todas as empresas) + restart e
+escolher "Envio real" na tela. Com `*`, cada gestor decide pela própria empresa; o padrão continua sendo observação.
 Desligar: tela, `UPDATE followup_config SET ativo=false`, ou a env. Apagar tudo:
 `supabase/scripts_manuais/perigosos/FOLLOWUP_ROLLBACK.sql`.
 

@@ -4,13 +4,12 @@
  * Ranking gamificado — regras PURAS (sem banco, sem relógio implícito).
  *
  * 1) Período: quando termina um ciclo semanal, no fuso da empresa.
- * 2) Classificação: posição de cada atendente a partir das linhas de `atendimentos`.
+ * 2) Atendimento válido: `apurarAtendimentos` (finalizações + respostas humanas → pontos).
+ * 3) Classificação: posição de cada atendente a partir dos atendimentos válidos.
  *
- * A contagem segue a regra que a Supervisão já usa em "Finalizadas hoje"
- * (services/supervisaoService.js): cada linha `atendimentos.acao = 'encerrou'` vale 1 para
- * `de_usuario_id` (quem encerrou). Transferido → conta para quem encerrou. Reaberto e
- * encerrado de novo → cada encerramento conta (igual à Supervisão). Finalização automática
- * por ausência não grava `encerrou` → não conta para ninguém. Mensagens nunca contam.
+ * Até 02/12/2026 cada linha `atendimentos.acao = 'encerrou'` valia 1 (regra do "Finalizadas"
+ * da Supervisão): reencerramento de cortesia contava 2×, fechar sem responder contava e a
+ * finalização por ausência não contava para ninguém. Doc 42 §"Regra de contagem".
  */
 
 const DIA_MS = 24 * 60 * 60 * 1000
@@ -133,16 +132,20 @@ function calcularFimDoCiclo(inicio, { diaSemana, horario }, timezone, { duracaoM
  */
 function montarClassificacao(linhas, nomes = {}) {
   const totais = new Map()
+  const porAusencia = new Map()
   for (const row of linhas || []) {
     const id = Number(row?.de_usuario_id)
     if (!Number.isInteger(id) || id <= 0) continue
     totais.set(id, (totais.get(id) || 0) + 1)
+    if (row?.origem === 'ausencia') porAusencia.set(id, (porAusencia.get(id) || 0) + 1)
   }
 
   const lista = [...totais.entries()].map(([usuario_id, total]) => ({
     usuario_id,
-    nome: String(nomes[usuario_id] ?? nomes[String(usuario_id)] ?? '').trim() || 'Atendente',
+    // Nome com quebra de linha/espaço sobrando no cadastro (ex.: "Suzy\n") vira 1 linha limpa.
+    nome: String(nomes[usuario_id] ?? nomes[String(usuario_id)] ?? '').replace(/\s+/g, ' ').trim() || 'Atendente',
     total,
+    detalhe: { encerrados: total - (porAusencia.get(usuario_id) || 0), por_ausencia: porAusencia.get(usuario_id) || 0 },
   }))
   lista.sort((a, b) => b.total - a.total || a.nome.localeCompare(b.nome, 'pt-BR') || a.usuario_id - b.usuario_id)
 
@@ -165,6 +168,126 @@ function montarClassificacao(linhas, nomes = {}) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Atendimento válido (regra do ranking desde 02/12/2026 — doc 42 §"Regra de contagem")
+// ---------------------------------------------------------------------------
+
+/** Reencerrar a MESMA conversa antes disso = o mesmo atendimento (cliente mandou "obrigado/👍"). */
+const JANELA_CONTINUACAO_MS = 30 * 60 * 1000
+/**
+ * A mensagem de finalização é gravada com `autor_usuario_id` = quem encerrou, logo DEPOIS da
+ * linha `encerrou`. Mensagem desse autor até este prazo após o encerramento não é "resposta".
+ */
+const JANELA_MSG_FINALIZACAO_MS = 15 * 1000
+
+/** Instante (ms). Colunas `timestamp without time zone` (mensagens, historico) são UTC. */
+function instanteMs(valor) {
+  if (valor instanceof Date) return valor.getTime()
+  if (typeof valor === 'number') return valor
+  const s = String(valor ?? '').trim()
+  if (!s) return NaN
+  const temFuso = /[zZ]$|[+-]\d{2}(:?\d{2})?$/.test(s)
+  return new Date(temFuso ? s : `${s.replace(' ', 'T')}Z`).getTime()
+}
+
+function idPositivo(v) {
+  const n = Number(v)
+  return Number.isInteger(n) && n > 0 ? n : null
+}
+
+/**
+ * Transforma finalizações + respostas humanas em ATENDIMENTOS VÁLIDOS da janela [inicio, fim).
+ *
+ * Unidade = episódio de uma conversa terminado por uma finalização (manual ou por ausência).
+ * 1) Finalizações da mesma conversa a menos de 30 min uma da outra formam UM atendimento
+ *    (reencerramento de cortesia não conta de novo — nem para outra pessoa).
+ * 2) O atendimento só conta se algum atendente respondeu o cliente no episódio
+ *    (mensagem `out` com autor humano). Fechar "oi", figurinha ou spam sem responder não conta.
+ * 3) Crédito: quem fez a última finalização do grupo (ou, na ausência, o atendente que estava
+ *    com a conversa) — desde que tenha respondido no episódio. Se não respondeu, vai para quem
+ *    respondeu por último (quem de fato atendeu).
+ * 4) Pertence à janela do ciclo pela PRIMEIRA finalização do grupo → nunca conta em dois ciclos.
+ *
+ * Cada finalização da janela recebe exatamente um destino: valido | reencerramento | sem_resposta.
+ *
+ * @param {object} p
+ * @param {Array<{conversa_id:number, em:any, id?:number, origem:'manual'|'ausencia', usuario_id:number|null}>} p.finalizacoes
+ *        Inclua as anteriores à janela (lookback): delimitam o episódio e a continuação.
+ * @param {Array<{conversa_id:number, autor_usuario_id:number|null, em:any}>} p.respostas mensagens `out`
+ * @returns {{ linhas: Array<{de_usuario_id:number, origem:string, conversa_id:number}>,
+ *            desconsiderados: { reencerramento:number, sem_resposta:number }, finalizacoes_no_periodo:number }}
+ */
+function apurarAtendimentos({
+  finalizacoes = [],
+  respostas = [],
+  inicio,
+  fim,
+  janelaContinuacaoMs = JANELA_CONTINUACAO_MS,
+  janelaMsgFinalizacaoMs = JANELA_MSG_FINALIZACAO_MS,
+} = {}) {
+  const iniMs = instanteMs(inicio)
+  const fimMs = instanteMs(fim)
+  const porConversa = new Map()
+  for (const f of finalizacoes) {
+    const conversa = idPositivo(f?.conversa_id)
+    const em = instanteMs(f?.em)
+    if (!conversa || !Number.isFinite(em)) continue
+    const item = { em, id: Number(f.id) || 0, origem: f.origem === 'ausencia' ? 'ausencia' : 'manual', usuario_id: idPositivo(f.usuario_id) }
+    if (!porConversa.has(conversa)) porConversa.set(conversa, [])
+    porConversa.get(conversa).push(item)
+  }
+  const respostasPorConversa = new Map()
+  for (const r of respostas) {
+    const conversa = idPositivo(r?.conversa_id)
+    const autor = idPositivo(r?.autor_usuario_id)
+    const em = instanteMs(r?.em)
+    if (!conversa || !autor || !Number.isFinite(em)) continue
+    if (!respostasPorConversa.has(conversa)) respostasPorConversa.set(conversa, [])
+    respostasPorConversa.get(conversa).push({ autor, em })
+  }
+
+  const linhas = []
+  const desconsiderados = { reencerramento: 0, sem_resposta: 0 }
+  let finalizacoesNoPeriodo = 0
+  const naJanela = (ms) => ms >= iniMs && ms < fimMs
+
+  for (const [conversa, lista] of porConversa) {
+    lista.sort((a, b) => a.em - b.em || a.id - b.id)
+    const manuais = lista.filter((f) => f.origem === 'manual' && f.usuario_id)
+    const resps = (respostasPorConversa.get(conversa) || [])
+      // Mensagem de finalização automática do próprio encerramento não é resposta ao cliente.
+      .filter((r) => !manuais.some((f) => f.usuario_id === r.autor && r.em >= f.em && r.em - f.em <= janelaMsgFinalizacaoMs))
+      .sort((a, b) => a.em - b.em)
+
+    // Agrupa finalizações em sequência (continuação < janela).
+    const grupos = []
+    for (const f of lista) {
+      const atual = grupos[grupos.length - 1]
+      if (atual && f.em - atual[atual.length - 1].em < janelaContinuacaoMs) atual.push(f)
+      else grupos.push([f])
+    }
+
+    grupos.forEach((grupo, gi) => {
+      const primeira = grupo[0]
+      const ultima = grupo[grupo.length - 1]
+      for (const f of grupo.slice(1)) if (naJanela(f.em)) { finalizacoesNoPeriodo += 1; desconsiderados.reencerramento += 1 }
+      if (!naJanela(primeira.em)) return
+      finalizacoesNoPeriodo += 1
+
+      const anterior = gi > 0 ? grupos[gi - 1][grupos[gi - 1].length - 1].em : -Infinity
+      const doEpisodio = resps.filter((r) => r.em > anterior && r.em < ultima.em)
+      if (doEpisodio.length === 0) { desconsiderados.sem_resposta += 1; return }
+
+      const responsavel = ultima.usuario_id
+      const respondeu = responsavel && doEpisodio.some((r) => r.autor === responsavel)
+      const creditado = respondeu ? responsavel : doEpisodio[doEpisodio.length - 1].autor
+      linhas.push({ de_usuario_id: creditado, origem: ultima.origem, conversa_id: conversa })
+    })
+  }
+
+  return { linhas, desconsiderados, finalizacoes_no_periodo: finalizacoesNoPeriodo }
+}
+
 function descreverEncerramento(diaSemana, horario) {
   const dia = normalizarDiaSemana(diaSemana)
   const hhmm = normalizarHorario(horario)
@@ -184,5 +307,9 @@ module.exports = {
   horarioDeParedeParaUtc,
   calcularFimDoCiclo,
   montarClassificacao,
+  apurarAtendimentos,
+  instanteMs,
+  JANELA_CONTINUACAO_MS,
+  JANELA_MSG_FINALIZACAO_MS,
   descreverEncerramento,
 }

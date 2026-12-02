@@ -184,6 +184,23 @@ router.get(
 )
 
 /**
+ * `GET /:operacaoId/pdf` — o orçamento em arquivo, para ir ao cliente pelo WhatsApp.
+ *
+ * Declarada ANTES de `GET /:operacaoId` de propósito: no Express a primeira rota que casa é a
+ * que responde, e `/:operacaoId` casaria `abc/pdf` como se `pdf` fosse parte do id. Não é
+ * detalhe de estilo — invertido, o PDF nunca seria alcançado.
+ *
+ * `orcamentos.ver` (não `criar`): gerar o papel não escreve no ERP. É o mesmo nível de quem
+ * pode ver a prévia e o resultado — e o arquivo só existe para orçamento já CRIADO, estado que
+ * o controller confere. Nada aqui fala com a WM: tudo sai do que já está gravado.
+ */
+router.get(
+  '/:operacaoId/pdf',
+  requirePermissao('orcamentos.ver'),
+  wmOrcamentosController.baixarPdf
+)
+
+/**
  * `GET /:operacaoId` — leitura da operação da própria empresa. Sem `comando_id`, sem
  * `payload_criacao`, sem `payload_hash` na resposta. Operação de outra empresa é 404.
  */

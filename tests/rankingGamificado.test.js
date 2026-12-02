@@ -11,7 +11,9 @@
 // ---------------------------------------------------------------------------
 // Supabase falso em memória (só o subconjunto de PostgREST que o serviço usa)
 // ---------------------------------------------------------------------------
-const db = { ranking_config: [], ranking_ciclos: [], atendimentos: [], usuarios: [] }
+const db = { ranking_config: [], ranking_ciclos: [], atendimentos: [], usuarios: [], mensagens: [], historico_atendimentos: [], conversas: [] }
+// Mesmo parser de instante do serviço: colunas sem fuso (mensagens/historico) são UTC.
+const ms = (v) => require('../services/rankingGamificado/rankingRegras').instanteMs(v)
 let seq = 1
 let tabelasAusentes = false
 
@@ -20,8 +22,9 @@ function matches(row, filters) {
     const v = row[col]
     if (op === 'eq') return String(v) === String(val)
     if (op === 'in') return val.map(String).includes(String(v))
-    if (op === 'gte') return new Date(v).getTime() >= new Date(val).getTime()
-    if (op === 'lt') return new Date(v).getTime() < new Date(val).getTime()
+    if (op === 'gte') return ms(v) >= ms(val)
+    if (op === 'lt') return ms(v) < ms(val)
+    if (op === 'notnull') return v !== null && v !== undefined
     return true
   })
 }
@@ -37,6 +40,7 @@ function mockBuilder(table) {
     in(c, v) { st.filters.push(['in', c, v]); return b },
     gte(c, v) { st.filters.push(['gte', c, v]); return b },
     lt(c, v) { st.filters.push(['lt', c, v]); return b },
+    not(c, op, v) { if (op === 'is' && v === null) st.filters.push(['notnull', c]); return b },
     order(c, o) { st.order = [c, o?.ascending !== false]; return b },
     range(a, z) { st.range = [a, z]; return b },
     limit(n) { st.limit = n; return b },
@@ -103,14 +107,40 @@ function fakeIo() {
   return { emitidos, emitEmpresa: (cid, ev, payload) => emitidos.push({ cid, ev, payload }) }
 }
 
-function encerrou(company_id, de_usuario_id, criado_em, acao = 'encerrou') {
-  db.atendimentos.push({ id: seq++, company_id, de_usuario_id, conversa_id: seq, acao, criado_em })
+/**
+ * Finalização manual. Por padrão o próprio atendente respondeu o cliente 5 min antes (atendimento
+ * válido) e cada chamada é uma conversa nova. `responder: false` simula fechar sem responder.
+ */
+function encerrou(company_id, de_usuario_id, criado_em, acao = 'encerrou', { conversa_id, responder = true } = {}) {
+  const conv = conversa_id ?? seq++
+  if (acao === 'encerrou' && responder) responde(company_id, conv, de_usuario_id, new Date(ms(criado_em) - 5 * 60000))
+  db.atendimentos.push({ id: seq++, company_id, de_usuario_id, conversa_id: conv, acao, criado_em })
+  return conv
+}
+
+/** Mensagem `out` (criado_em sem fuso, como a coluna real). autor null = bot/celular. */
+function responde(company_id, conversa_id, autor_usuario_id, quando) {
+  const iso = new Date(ms(quando)).toISOString().replace('Z', '')
+  db.mensagens.push({ id: seq++, company_id, conversa_id, direcao: 'out', autor_usuario_id, criado_em: iso })
+}
+
+/** Finalização automática por ausência (historico_atendimentos não tem company_id). */
+function finalizouPorAusencia(company_id, conversa_id, atendente_id, quando) {
+  if (!db.conversas.some((c) => c.id === conversa_id)) db.conversas.push({ id: conversa_id, company_id })
+  const iso = new Date(ms(quando)).toISOString().replace('Z', '')
+  db.historico_atendimentos.push({
+    id: seq++, conversa_id, usuario_id: null, acao: 'encerramento_automatico_ausencia', criado_em: iso,
+    observacao: `Conversa encerrada automaticamente por ausência do cliente (prazo 1 horas_corridas)|ausencia_snap:${JSON.stringify({ atendente_id, departamento_id: null })}`,
+  })
 }
 
 beforeEach(() => {
   db.ranking_config = []
   db.ranking_ciclos = []
   db.atendimentos = []
+  db.mensagens = []
+  db.historico_atendimentos = []
+  db.conversas = []
   db.usuarios = [
     { id: 1, company_id: 7, nome: 'João' },
     { id: 2, company_id: 7, nome: 'Maria' },
@@ -198,6 +228,134 @@ describe('montarClassificacao', () => {
 })
 
 // ---------------------------------------------------------------------------
+// Atendimento válido (regra de 02/12/2026)
+// ---------------------------------------------------------------------------
+describe('apurarAtendimentos (regra pura)', () => {
+  const ini = '2026-11-27T21:00:00Z'
+  const fim = '2026-12-04T21:00:00Z'
+  const f = (conversa_id, em, usuario_id, origem = 'manual', id = 0) => ({ conversa_id, em, usuario_id, origem, id })
+  const r = (conversa_id, autor_usuario_id, em) => ({ conversa_id, autor_usuario_id, em })
+  const apurar = (finalizacoes, respostas) => regras.apurarAtendimentos({ finalizacoes, respostas, inicio: ini, fim })
+  const porUsuario = (res) => res.linhas.reduce((acc, l) => ({ ...acc, [l.de_usuario_id]: (acc[l.de_usuario_id] || 0) + 1 }), {})
+
+  test('cliente manda "obrigado", reabre e é encerrada de novo em < 30 min: 1 atendimento só', () => {
+    const res = apurar(
+      [f(10, '2026-11-30T14:00:00Z', 1), f(10, '2026-11-30T14:02:00Z', 1)],
+      [r(10, 1, '2026-11-30T13:50:00Z'), r(10, 1, '2026-11-30T14:01:30Z')] // "por nada"
+    )
+    expect(porUsuario(res)).toEqual({ 1: 1 })
+    expect(res.desconsiderados).toEqual({ reencerramento: 1, sem_resposta: 0 })
+    expect(res.finalizacoes_no_periodo).toBe(2)
+  })
+
+  test('figurinha depois do encerramento: quem só reencerrou NÃO ganha o ponto de quem atendeu', () => {
+    const res = apurar(
+      [f(11, '2026-11-30T14:00:00Z', 1), f(11, '2026-11-30T14:00:40Z', 2)],
+      [r(11, 1, '2026-11-30T13:40:00Z')]
+    )
+    expect(porUsuario(res)).toEqual({ 1: 1 })
+  })
+
+  test('cliente volta depois (≥ 30 min) com novo assunto e é atendido: são 2 atendimentos', () => {
+    const res = apurar(
+      [f(12, '2026-11-30T14:00:00Z', 1), f(12, '2026-12-01T10:00:00Z', 2)],
+      [r(12, 1, '2026-11-30T13:50:00Z'), r(12, 2, '2026-12-01T09:50:00Z')]
+    )
+    expect(porUsuario(res)).toEqual({ 1: 1, 2: 1 })
+  })
+
+  test('encerrar sem ninguém responder (spam, "oi", figurinha) não conta', () => {
+    const res = apurar([f(13, '2026-11-30T14:00:00Z', 1)], [r(13, null, '2026-11-30T13:59:00Z')])
+    expect(res.linhas).toEqual([])
+    expect(res.desconsiderados.sem_resposta).toBe(1)
+  })
+
+  test('quem encerrou não respondeu: o ponto vai para quem atendeu de fato', () => {
+    const res = apurar([f(14, '2026-11-30T14:00:00Z', 1)], [r(14, 3, '2026-11-30T13:30:00Z')])
+    expect(porUsuario(res)).toEqual({ 3: 1 })
+  })
+
+  test('respostas de um episódio anterior não validam o seguinte', () => {
+    const res = apurar(
+      [f(15, '2026-11-30T10:00:00Z', 1), f(15, '2026-11-30T15:00:00Z', 1)],
+      [r(15, 1, '2026-11-30T09:50:00Z')]
+    )
+    expect(porUsuario(res)).toEqual({ 1: 1 })
+    expect(res.desconsiderados.sem_resposta).toBe(1)
+  })
+
+  test('a mensagem de finalização automática (autor = quem encerrou) não conta como resposta', () => {
+    const res = apurar(
+      [f(16, '2026-11-30T14:00:00Z', 1), f(16, '2026-11-30T15:00:00Z', 1)],
+      [r(16, 1, '2026-11-30T13:00:00Z'), r(16, 1, '2026-11-30T14:00:02Z')]
+    )
+    expect(porUsuario(res)).toEqual({ 1: 1 })
+    expect(res.desconsiderados.sem_resposta).toBe(1)
+  })
+
+  test('finalização por ausência conta para o atendente que estava com a conversa', () => {
+    const res = apurar([f(17, '2026-11-30T16:00:00Z', 2, 'ausencia')], [r(17, 2, '2026-11-30T14:00:00Z')])
+    expect(res.linhas).toEqual([{ de_usuario_id: 2, origem: 'ausencia', conversa_id: 17 }])
+  })
+
+  test('grupo que começou antes da janela não conta de novo nela (nunca em dois ciclos)', () => {
+    const res = apurar(
+      [f(18, '2026-11-27T20:50:00Z', 1), f(18, '2026-11-27T21:05:00Z', 1)],
+      [r(18, 1, '2026-11-27T20:40:00Z'), r(18, 1, '2026-11-27T21:04:00Z')]
+    )
+    expect(res.linhas).toEqual([])
+    expect(res.desconsiderados.reencerramento).toBe(1)
+  })
+
+  test('colunas sem fuso (mensagens) são lidas como UTC', () => {
+    expect(regras.instanteMs('2026-11-30 14:00:00')).toBe(Date.parse('2026-11-30T14:00:00Z'))
+    expect(regras.instanteMs('2026-11-30T14:00:00.123')).toBe(Date.parse('2026-11-30T14:00:00.123Z'))
+    expect(regras.instanteMs('2026-11-30T14:00:00+00:00')).toBe(Date.parse('2026-11-30T14:00:00Z'))
+  })
+})
+
+describe('calcularClassificacao com atendimento válido (banco falso)', () => {
+  const ini = '2026-11-27T21:00:00Z'
+  const fim = '2026-12-04T21:00:00Z'
+
+  test('junta manual + ausência, mostra o detalhe e o que foi desconsiderado', async () => {
+    encerrou(7, 1, '2026-11-30T12:00:00Z')
+    const c = encerrou(7, 1, '2026-11-30T13:00:00Z')
+    encerrou(7, 1, '2026-11-30T13:10:00Z', 'encerrou', { conversa_id: c, responder: false }) // cortesia
+    encerrou(7, 2, '2026-11-30T14:00:00Z', 'encerrou', { responder: false }) // fechou sem responder
+    responde(7, 500, 2, '2026-11-30T15:00:00Z')
+    finalizouPorAusencia(7, 500, 2, '2026-11-30T16:00:00Z')
+
+    const r = await service.calcularClassificacao(7, ini, fim)
+    expect(r.classificacao.map((i) => [i.nome, i.total, i.detalhe])).toEqual([
+      ['João', 2, { encerrados: 2, por_ausencia: 0 }],
+      ['Maria', 1, { encerrados: 0, por_ausencia: 1 }],
+    ])
+    expect(r.finalizacoes_no_periodo).toBe(5)
+    expect(r.desconsiderados).toEqual({ reencerramento: 1, sem_resposta: 1 })
+  })
+
+  test('ausência de conversa de OUTRA empresa não entra (historico não tem company_id)', async () => {
+    db.conversas.push({ id: 900, company_id: 8 })
+    responde(8, 900, 9, '2026-11-30T15:00:00Z')
+    finalizouPorAusencia(8, 900, 9, '2026-11-30T16:00:00Z')
+    const r = await service.calcularClassificacao(7, ini, fim)
+    expect(r.classificacao).toEqual([])
+  })
+
+  test('autor que não é usuário da empresa não pontua; nome com quebra de linha sai limpo', async () => {
+    db.usuarios.push({ id: 4, company_id: 7, nome: 'Suzy\n' })
+    encerrou(7, 4, '2026-11-30T12:00:00Z')
+    const c = 777
+    responde(7, c, 9, '2026-11-30T11:00:00Z') // usuário da empresa 8
+    db.atendimentos.push({ id: seq++, company_id: 7, de_usuario_id: 1, conversa_id: c, acao: 'encerrou', criado_em: '2026-11-30T12:30:00Z' })
+    const r = await service.calcularClassificacao(7, ini, fim)
+    expect(r.classificacao.map((i) => [i.nome, i.total])).toEqual([['Suzy', 1]])
+  })
+})
+
+
+// ---------------------------------------------------------------------------
 // Serviço (banco falso)
 // ---------------------------------------------------------------------------
 async function ativar(cid = 7, regra = { dia_semana: 5, horario: '18:00' }) {
@@ -208,8 +366,8 @@ function cicloEmAndamento(cid = 7) {
   return db.ranking_ciclos.find((c) => c.company_id === cid && c.status === 'em_andamento')
 }
 
-describe('contagem = regra da Supervisão ("Finalizadas hoje")', () => {
-  test('só acao=encerrou, por quem encerrou, dentro da janela e da própria empresa', async () => {
+describe('contagem: finalizações da janela e da própria empresa', () => {
+  test('só acao=encerrou com resposta, por quem encerrou, dentro da janela e da própria empresa', async () => {
     const ini = '2026-11-16T03:00:00Z'
     const fim = '2026-11-20T21:00:00Z'
     encerrou(7, 1, '2026-11-17T12:00:00Z')
@@ -224,7 +382,7 @@ describe('contagem = regra da Supervisão ("Finalizadas hoje")', () => {
     const r = await service.calcularClassificacao(7, ini, fim)
     expect(r.classificacao.map((i) => [i.usuario_id, i.total])).toEqual([[1, 2], [2, 1]])
 
-    // Mesmo predicado que supervisaoService usa em finalizadas_hoje.
+    // Atendimentos simples (1 conversa, 1 resposta, 1 encerramento) batem com "Finalizadas" da Supervisão.
     const supervisao = (uid) => db.atendimentos.filter(
       (a) => a.company_id === 7 && a.acao === 'encerrou' && Number(a.de_usuario_id) === uid &&
         new Date(a.criado_em) >= new Date(ini) && new Date(a.criado_em) < new Date(fim)

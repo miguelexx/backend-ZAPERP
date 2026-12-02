@@ -1,6 +1,6 @@
 # 42 — Ranking gamificado de atendentes (competição semanal)
 
-> Criado em 2026-11-19. **Não commitado / não deployado. Migration `20261119120000_ranking_gamificado.sql` NÃO aplicada.**
+> Criado em 2026-11-19 (no ar desde 23/11). Regra de contagem trocada em 02/12/2026 para "atendimento válido" (sem migration).
 
 ## O que é
 
@@ -8,26 +8,52 @@ Competição semanal por empresa: classifica os atendentes pela quantidade de at
 finalizados, mostra contagem regressiva, encerra sozinho no dia/horário configurado, registra o
 resultado consolidado e anuncia o campeão (uma única vez) para a empresa.
 
-## Regra de contagem (NÃO criar outra)
+## Regra de contagem — "atendimento válido" (desde 02/12/2026)
 
-O ranking **não tem contador próprio**. Conta as linhas de `atendimentos` com
-`acao = 'encerrou'` por `de_usuario_id` (quem encerrou), dentro de `[inicio, fim)` do ciclo —
-**a mesma regra do "Finalizadas hoje" da Supervisão** (`supervisaoService.getResumo` /
-`getRelatorioDiarioGestor`).
+O ranking **não tem contador próprio**: lê as finalizações já gravadas e as respostas humanas.
+Regra pura em `rankingRegras.apurarAtendimentos` (testada); busca em
+`rankingGamificadoService.carregarDadosApuracao`.
 
-Consequências (todas herdadas da regra atual, de propósito):
+Fontes (sempre `company_id`):
+- finalização manual: `atendimentos.acao = 'encerrou'` (`de_usuario_id` = quem encerrou);
+- finalização por ausência: `historico_atendimentos.acao = 'encerramento_automatico_ausencia'`,
+  atendente = `ausencia_snap.atendente_id` da `observacao`. A tabela **não tem `company_id`** → a
+  empresa é confirmada filtrando `conversas.company_id`;
+- resposta humana: `mensagens.direcao = 'out'` com `autor_usuario_id` (bot/automação/celular vêm sem autor).
+
+Regra: unidade = episódio da conversa terminado por uma finalização.
+1. Finalizações da mesma conversa a **< 30 min** uma da outra = **1** atendimento (cortesia "obrigado/👍").
+2. Só conta se **algum atendente respondeu** no episódio. A mensagem de finalização (gravada com
+   `autor_usuario_id` = quem encerrou, logo após a linha `encerrou`) é ignorada por 15 s.
+3. Crédito: quem fez a última finalização do grupo (ou o atendente do snapshot de ausência), se
+   respondeu no episódio; senão, quem respondeu por último.
+4. Ciclo do atendimento = ciclo da **primeira** finalização do grupo (nunca conta em dois ciclos).
+5. Histórico do episódio: 14 dias antes do início da janela.
 
 | Situação | Efeito no ranking |
 |---|---|
-| Transferida e depois encerrada | conta para **quem encerrou** |
-| Reaberta e encerrada de novo | **cada** encerramento conta (igual à Supervisão) |
-| Finalização automática (ausência/timeout) | não grava `encerrou` → **não conta** para ninguém |
+| Transferida e depois encerrada | conta para **quem encerrou**, se respondeu; senão para quem respondeu por último |
+| Reaberta e encerrada de novo em < 30 min | conta **1** (o 2º vira `desconsiderados.reencerramento`) |
+| Cliente volta ≥ 30 min depois e é atendido | novo atendimento |
+| Encerrada sem resposta de atendente (spam, "oi", figurinha) | **não conta** (`desconsiderados.sem_resposta`) |
+| Finalização automática por ausência | conta para o atendente que estava com a conversa (`detalhe.por_ausencia`) |
 | Clique duplo em encerrar | não duplica (`encerrarChat` devolve `ja_encerrada` antes de registrar) |
 | Conversa apagada | apaga as linhas de `atendimentos` → some do ciclo **em andamento**; ciclos encerrados guardam snapshot e não mudam |
-| Mensagens enviadas | **nunca** contam |
+| Respondeu só pelo celular (sem `autor_usuario_id`) | não é reconhecido como resposta. Limitação conhecida |
 | **Modo simples** (`atendimento_modo_simples`) | atendentes não precisam encerrar → o ranking pode ficar zerado. Limitação conhecida |
 
-Se um dia a regra de produtividade mudar, mude **na Supervisão e aqui juntas**.
+Resposta de `GET /api/ranking/atual` ganhou `finalizacoes_no_periodo`, `desconsiderados
+{ reencerramento, sem_resposta }` e, por item da classificação, `detalhe { encerrados, por_ausencia }`
+(a tela mostra os dois). Ciclos encerrados **antes** de 02/12 guardam o snapshot da regra antiga
+(cada linha `encerrou` = 1) e não são recalculados.
+
+A Supervisão ("Finalizadas hoje") **continua** contando cada linha `encerrou` — é contagem de
+finalizações, não de atendimentos. Os números só batem em atendimentos simples.
+
+Auditoria de 02/12/2026 (ciclo 27/11 18h → 04/12, até 14h47): regra antiga 199 · nova 201. Larissa
+65→65, Gustavo 33→36, Lincoln 24→22, Murilo 16→22, Matheus 26→20, Leticia 11→14, Alice 12→12,
+Wagner 7→5, Felipe 4→4, Suzy 1→1 (26 finalizações por ausência passaram a contar; 18
+reencerramentos e 6 fechamentos sem resposta deixaram de contar).
 
 ## Arquivos
 

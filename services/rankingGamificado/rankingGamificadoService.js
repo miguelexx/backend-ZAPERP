@@ -5,8 +5,10 @@
  * Doc: docs/ai-handoff/42-RANKING-GAMIFICADO.md
  *
  * Princípios:
- * - NÃO existe contador próprio. A contagem lê `atendimentos` (acao='encerrou', por
- *   de_usuario_id) — a mesma fonte/regra do "Finalizadas hoje" da Supervisão.
+ * - NÃO existe contador próprio. A contagem lê as finalizações já gravadas (`atendimentos`
+ *   acao='encerrou' e `historico_atendimentos` 'encerramento_automatico_ausencia') e as respostas
+ *   humanas (`mensagens` out com autor) e conta ATENDIMENTOS VÁLIDOS — regra em
+ *   rankingRegras.apurarAtendimentos (desde 02/12/2026; antes contava cada linha `encerrou`).
  * - Ciclo = intervalo semiaberto [inicio, fim) no tempo absoluto; a regra (dia/horário/fuso)
  *   é congelada no nascimento do ciclo. Mudar a config vale para o PRÓXIMO ciclo.
  * - Encerramento atômico: UPDATE … WHERE status='em_andamento' RETURNING. Só quem "ganha"
@@ -21,6 +23,7 @@ const { getEmpresaTimezone } = require('../../helpers/empresaTimezone')
 const {
   calcularFimDoCiclo,
   montarClassificacao,
+  apurarAtendimentos,
   normalizarDiaSemana,
   normalizarHorario,
   descreverEncerramento,
@@ -202,19 +205,12 @@ async function garantirCicloAtual(companyId, config, { agora = new Date() } = {}
   return data
 }
 
-async function listarEncerramentos(company_id, inicioIso, fimIso) {
+/** Lê todas as páginas de uma consulta (PostgREST devolve no máximo 1000 por vez). */
+async function lerTodas(montar) {
   const linhas = []
   let offset = 0
   for (;;) {
-    const { data, error } = await supabase
-      .from('atendimentos')
-      .select('id, de_usuario_id')
-      .eq('company_id', company_id)
-      .eq('acao', 'encerrou')
-      .gte('criado_em', inicioIso)
-      .lt('criado_em', fimIso)
-      .order('id', { ascending: true })
-      .range(offset, offset + PAGE - 1)
+    const { data, error } = await montar().range(offset, offset + PAGE - 1)
     if (error) throw error
     const rows = data || []
     linhas.push(...rows)
@@ -222,6 +218,147 @@ async function listarEncerramentos(company_id, inicioIso, fimIso) {
     offset += PAGE
   }
   return linhas
+}
+
+/** `.in()` em lotes: lista de ids longa estoura a URL do PostgREST. */
+async function lerEmLotes(ids, tamanho, montar) {
+  const out = []
+  for (let i = 0; i < ids.length; i += tamanho) {
+    out.push(...(await lerTodas(() => montar(ids.slice(i, i + tamanho)))))
+  }
+  return out
+}
+
+/** Colunas `timestamp without time zone` (mensagens, historico_atendimentos) guardam UTC sem sufixo. */
+function isoSemFuso(ms) {
+  return new Date(ms).toISOString().replace('Z', '')
+}
+
+/** Episódio que começou antes disso só tem as respostas dos últimos 14 dias consideradas. */
+const LOOKBACK_EPISODIO_MS = 14 * 24 * 60 * 60 * 1000
+const LOTE_CONVERSAS = 150
+const ACAO_AUSENCIA = 'encerramento_automatico_ausencia'
+const SNAP_PREFIX_AUSENCIA = '|ausencia_snap:'
+
+/** Atendente que estava com a conversa quando o sistema finalizou por ausência (snapshot). */
+function atendenteDoSnapAusencia(observacao) {
+  const s = String(observacao || '')
+  const idx = s.indexOf(SNAP_PREFIX_AUSENCIA)
+  if (idx < 0) return null
+  try {
+    const snap = JSON.parse(s.slice(idx + SNAP_PREFIX_AUSENCIA.length))
+    const n = Number(snap?.atendente_id)
+    return Number.isInteger(n) && n > 0 ? n : null
+  } catch {
+    return null
+  }
+}
+
+function linhaAusencia(row) {
+  return {
+    conversa_id: Number(row.conversa_id),
+    em: row.criado_em,
+    id: Number(row.id) || 0,
+    origem: 'ausencia',
+    usuario_id: atendenteDoSnapAusencia(row.observacao),
+  }
+}
+
+function linhaManual(row) {
+  return { conversa_id: Number(row.conversa_id), em: row.criado_em, id: Number(row.id) || 0, origem: 'manual', usuario_id: row.de_usuario_id }
+}
+
+/**
+ * Dados brutos da apuração de [inicio, fim): finalizações (manuais e por ausência) das conversas
+ * finalizadas na janela — com 14 dias de histórico antes, que delimitam episódio e continuação —
+ * e as mensagens `out` com autor humano dessas conversas.
+ */
+async function carregarDadosApuracao(company_id, inicioMs, fimMs) {
+  const inicioIso = new Date(inicioMs).toISOString()
+  const fimIso = new Date(fimMs).toISOString()
+  const lookbackMs = inicioMs - LOOKBACK_EPISODIO_MS
+
+  // 1) Conversas com finalização MANUAL na janela (sempre filtrado por company_id).
+  const manuaisJanela = await lerTodas(() =>
+    supabase
+      .from('atendimentos')
+      .select('id, conversa_id, de_usuario_id, criado_em')
+      .eq('company_id', company_id)
+      .eq('acao', 'encerrou')
+      .gte('criado_em', inicioIso)
+      .lt('criado_em', fimIso)
+      .order('id', { ascending: true })
+  )
+
+  // 2) Finalizações por AUSÊNCIA na janela. `historico_atendimentos` não tem company_id:
+  //    a empresa é confirmada logo abaixo pela conversa (filtro company_id em `conversas`).
+  const ausenciaJanelaBruta = await lerTodas(() =>
+    supabase
+      .from('historico_atendimentos')
+      .select('id, conversa_id, criado_em, observacao')
+      .eq('acao', ACAO_AUSENCIA)
+      .gte('criado_em', isoSemFuso(inicioMs))
+      .lt('criado_em', isoSemFuso(fimMs))
+      .order('id', { ascending: true })
+  )
+  const candidatasAusencia = [...new Set(ausenciaJanelaBruta.map((r) => Number(r.conversa_id)).filter((n) => n > 0))]
+  const daEmpresa = new Set(
+    (
+      await lerEmLotes(candidatasAusencia, LOTE_CONVERSAS, (lote) =>
+        supabase.from('conversas').select('id').eq('company_id', company_id).in('id', lote).order('id', { ascending: true })
+      )
+    ).map((c) => Number(c.id))
+  )
+
+  const conversas = [
+    ...new Set([...manuaisJanela.map((r) => Number(r.conversa_id)), ...daEmpresa].filter((n) => n > 0)),
+  ]
+  if (conversas.length === 0) return { finalizacoes: [], respostas: [] }
+
+  // 3) Histórico (lookback) dessas conversas: finalizações anteriores e respostas humanas.
+  const [manuais, ausencias, mensagens] = await Promise.all([
+    lerEmLotes(conversas, LOTE_CONVERSAS, (lote) =>
+      supabase
+        .from('atendimentos')
+        .select('id, conversa_id, de_usuario_id, criado_em')
+        .eq('company_id', company_id)
+        .eq('acao', 'encerrou')
+        .in('conversa_id', lote)
+        .gte('criado_em', new Date(lookbackMs).toISOString())
+        .lt('criado_em', fimIso)
+        .order('id', { ascending: true })
+    ),
+    lerEmLotes([...daEmpresa], LOTE_CONVERSAS, (lote) =>
+      supabase
+        .from('historico_atendimentos')
+        .select('id, conversa_id, criado_em, observacao')
+        .eq('acao', ACAO_AUSENCIA)
+        .in('conversa_id', lote)
+        .gte('criado_em', isoSemFuso(lookbackMs))
+        .lt('criado_em', isoSemFuso(fimMs))
+        .order('id', { ascending: true })
+    ),
+    lerEmLotes(conversas, LOTE_CONVERSAS, (lote) =>
+      supabase
+        .from('mensagens')
+        .select('id, conversa_id, autor_usuario_id, criado_em')
+        .eq('company_id', company_id)
+        .eq('direcao', 'out')
+        // Só autor humano: bot, automações e mensagens do celular (fromMe) vêm sem autor.
+        .not('autor_usuario_id', 'is', null)
+        .in('conversa_id', lote)
+        .gte('criado_em', isoSemFuso(lookbackMs))
+        .lt('criado_em', isoSemFuso(fimMs))
+        .order('id', { ascending: true })
+    ),
+  ])
+
+  return {
+    finalizacoes: [...manuais.map(linhaManual), ...ausencias.map(linhaAusencia)],
+    respostas: mensagens
+      .filter((m) => m.autor_usuario_id != null)
+      .map((m) => ({ conversa_id: m.conversa_id, autor_usuario_id: m.autor_usuario_id, em: m.criado_em })),
+  }
 }
 
 async function nomesUsuarios(company_id, ids) {
@@ -238,12 +375,24 @@ async function nomesUsuarios(company_id, ids) {
   return out
 }
 
-/** Classificação da janela [inicio, fim). No ciclo ao vivo `fim` está no futuro → conta até agora. */
+/**
+ * Classificação da janela [inicio, fim) por ATENDIMENTOS VÁLIDOS (rankingRegras.apurarAtendimentos).
+ * No ciclo ao vivo `fim` está no futuro → conta até agora.
+ */
 async function calcularClassificacao(companyId, inicio, fim) {
   const company_id = cid(companyId)
-  const linhas = await listarEncerramentos(company_id, new Date(inicio).toISOString(), new Date(fim).toISOString())
-  const nomes = await nomesUsuarios(company_id, linhas.map((l) => l.de_usuario_id))
-  return montarClassificacao(linhas, nomes)
+  const inicioMs = new Date(inicio).getTime()
+  const fimMs = new Date(fim).getTime()
+  const { finalizacoes, respostas } = await carregarDadosApuracao(company_id, inicioMs, fimMs)
+  const apuracao = apurarAtendimentos({ finalizacoes, respostas, inicio: inicioMs, fim: fimMs })
+  // Só pontua quem é usuário DESTA empresa (autor de mensagem é conferido aqui).
+  const nomes = await nomesUsuarios(company_id, apuracao.linhas.map((l) => l.de_usuario_id))
+  const linhas = apuracao.linhas.filter((l) => Object.prototype.hasOwnProperty.call(nomes, Number(l.de_usuario_id)))
+  return {
+    ...montarClassificacao(linhas, nomes),
+    finalizacoes_no_periodo: apuracao.finalizacoes_no_periodo,
+    desconsiderados: apuracao.desconsiderados,
+  }
 }
 
 function classificacaoAoVivo(company_id, ciclo) {
@@ -369,6 +518,9 @@ async function getRankingAtual(companyId, usuarioId, { resumo = false, io = null
     classificacao: ao.classificacao,
     lideres: ao.vencedores,
     total_atendimentos: ao.total_atendimentos,
+    // Transparência da regra: o que foi finalizado no período e por que parte não pontuou.
+    finalizacoes_no_periodo: ao.finalizacoes_no_periodo,
+    desconsiderados: ao.desconsiderados,
     eu: { usuario_id: uid, posicao: minha ? minha.posicao : null, total: minha ? minha.total : 0 },
   }
 }

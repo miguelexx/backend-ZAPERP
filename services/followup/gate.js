@@ -5,8 +5,9 @@
  *
  *   1) `FOLLOWUP_ENABLED` no ambiente (ausente = DESLIGADO, em todas as empresas);
  *   2) `followup_config.ativo` por empresa (nasce false) e o módulo de orçamento ativo;
- *   3) envio de verdade só com `modo = 'real'` E a empresa listada em
- *      `FOLLOWUP_ENVIO_REAL_COMPANY_IDS`. Fora da lista, tudo é observação: nada sai.
+ *   3) envio de verdade só com `modo = 'real'` E a empresa liberada em
+ *      `FOLLOWUP_ENVIO_REAL_COMPANY_IDS` (ids, ou `*` para todas). Fora dela, tudo é observação.
+ *      Com `*`, quem decide é o gestor de cada empresa, na tela (que pede confirmação).
  *
  * Tabela ausente (migration não aplicada) = desligado, nunca erro.
  */
@@ -26,10 +27,9 @@ function moduloLigado() {
 }
 
 function envioRealLiberado(companyId) {
-  return String(process.env.FOLLOWUP_ENVIO_REAL_COMPANY_IDS || '')
-    .split(/[,;\s]+/)
-    .filter(Boolean)
-    .some((x) => Number(x) === Number(companyId))
+  const lista = String(process.env.FOLLOWUP_ENVIO_REAL_COMPANY_IDS || '').split(/[,;\s]+/).filter(Boolean)
+  if (lista.some((x) => ['*', 'todas'].includes(x.toLowerCase()))) return true
+  return lista.some((x) => Number(x) === Number(companyId))
 }
 
 function cid(companyId) {
