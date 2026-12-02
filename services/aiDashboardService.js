@@ -24,6 +24,7 @@
 // subia. Medido em 23/10/2026. Agora a chave so' e' exigida na 1a chamada.
 const { getClient: getOpenAiClient } = require('./openaiClient')
 const supabase = require('../config/supabase')
+const { ehFollowup } = require('../helpers/followupMarcador')
 const { restaurarClienteAguardando, semRespostaAusencia } = require('./disponibilidade/ultimaMensagem')
 const { getDisplayName } = require('../helpers/contactEnrichment')
 
@@ -630,7 +631,7 @@ async function qAmostraTextosAtendente(company_id, usuarioNome, days, opts = {})
   const { data: msgs } = await qAm
 
   let amostra = (msgs || [])
-    .filter((m) => m.texto && String(m.texto).trim().length > 0)
+    .filter((m) => m.texto && String(m.texto).trim().length > 0 && !ehFollowup(m.texto)) // doc 45: não é fala do atendente
     .map((m) => ({
       mensagem_id: m.id,
       texto: String(m.texto).trim().slice(0, 500),
@@ -2077,7 +2078,7 @@ async function qMensagensUsuarioCliente(company_id, usuarioNome, clienteNome, cl
       tipo: m.tipo || 'texto',
       url: m.url || null,
       nome_arquivo: m.nome_arquivo || null,
-      remetente: m.direcao === 'out' ? (usuarioMap.get(m.autor_usuario_id) || 'Atendente') : (m.remetente_nome || 'Cliente'),
+      remetente: m.direcao === 'out' ? (usuarioMap.get(m.autor_usuario_id) || (ehFollowup(m.texto) ? 'Follow-up automático' : 'Atendente')) : (m.remetente_nome || 'Cliente'),
       papel: m.direcao === 'out' ? 'atendente_sistema' : 'cliente',
     }
     return { ...baseM, flags: classificarMensagemParaResumo({ ...m, tipo: baseM.tipo }) }

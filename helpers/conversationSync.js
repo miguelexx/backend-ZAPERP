@@ -176,6 +176,13 @@ async function mergeConversasIntoCanonico(supabaseClient, company_id, canonicalI
         } catch (_) { /* tabela ausente ou conflito: o merge segue */ }
       }
     }
+    // Follow-up (doc 45): o acompanhamento e o vínculo do orçamento com a conversa seguem a canônica
+    // (a exclusão abaixo os anularia por ON DELETE SET NULL).
+    for (const tabela of ['followup_acompanhamentos', 'wm_orcamento_operacoes']) {
+      try {
+        await supabaseClient.from(tabela).update({ conversa_id: canonicalNumber }).in('conversa_id', safeDupIds).eq('company_id', company_id)
+      } catch (_) { /* tabela ausente: o merge segue */ }
+    }
     const del = await supabaseClient.from('conversas').delete().in('id', safeDupIds).eq('company_id', company_id)
     if (del.error) {
       await supabaseClient.from('conversas')

@@ -63,6 +63,7 @@ const {
 } = require('../services/atendimentoModoSimplesService')
 const { scheduleInboundDisponibilidade } = require('./webhookInbound/disponibilidadeInbound')
 const { reassinarEcoRespostaAusencia } = require('../helpers/respostaAusenciaMarcador')
+const { ehFollowup, reassinarEcoFollowup } = require('../helpers/followupMarcador')
 const { isEnabled, FLAGS } = require('../helpers/featureFlags')
 const {
   isMissingAguardandoCampanhaColumn,
@@ -1652,6 +1653,8 @@ exports.receberZapi = async (req, res) => {
 
     // Smart Status (doc 44): eco da resposta automática que perdeu a assinatura no provedor.
     if (fromMe && !isGroup && conversa_id) texto = reassinarEcoRespostaAusencia(company_id, conversa_id, texto)
+    // Follow-up (doc 45): idem.
+    if (fromMe && !isGroup && conversa_id) texto = reassinarEcoFollowup(company_id, conversa_id, texto)
 
     if (!isGroup && conversa_id) {
       if (!fromMe) {
@@ -2413,7 +2416,8 @@ exports.receberZapi = async (req, res) => {
         separarMensagensDisparadasEmpresa &&
         fromMe &&
         !isGroup &&
-        mensagemSalva.autor_usuario_id == null
+        mensagemSalva.autor_usuario_id == null &&
+        !ehFollowup(mensagemSalva.texto) // doc 45: o follow-up nunca muda o status da conversa
       ) {
         try {
           const ehPrimeiraDisparoExterno = await mensagemInseridaEhPrimeiraDisparoWhatsappExterno(
@@ -2474,7 +2478,8 @@ exports.receberZapi = async (req, res) => {
         separarMensagensDisparadasEmpresa &&
         fromMe &&
         !isGroup &&
-        mensagemSalva.autor_usuario_id == null
+        mensagemSalva.autor_usuario_id == null &&
+        !ehFollowup(mensagemSalva.texto) // doc 45: o follow-up nunca muda o status da conversa
       ) {
         const textoMsgDisparo = mensagemSalva.texto || texto || ''
         if (textoExcedeLimiteDisparo(textoMsgDisparo)) {

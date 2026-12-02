@@ -344,6 +344,8 @@ const comunidadeRoutes = require('./routes/comunidadeRoutes')
 const rankingRoutes = require('./routes/rankingRoutes')
 // Smart Status — disponibilidade dos atendentes (doc 44) — só sob /api.
 const disponibilidadeRoutes = require('./routes/disponibilidadeRoutes')
+// Follow-up Inteligente de orçamentos (doc 45) — só sob /api.
+const followupRoutes = require('./routes/followupRoutes')
 
 // Webhooks já registrados antes do CORS (evita 403 Origin)
 app.use('/dashboard', apiLimiter, dashboardRoutes)
@@ -411,6 +413,7 @@ api.use('/crm', crmSsoRoutes)
 api.use('/disparo', disparoRoutes)
 api.use('/ranking', rankingRoutes)
 api.use('/disponibilidade', disponibilidadeRoutes)
+api.use('/followup', followupRoutes)
 app.use('/api', apiLimiter, api)
 
 // =====================================================

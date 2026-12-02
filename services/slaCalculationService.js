@@ -3,6 +3,7 @@
  * exclusão de bot/automação e metas por empresa/setor/atendente.
  */
 const supabase = require('../config/supabase')
+const { ehMensagemFollowup } = require('../helpers/followupMarcador')
 const { getDisplayName } = require('../helpers/contactEnrichment')
 const { looksLikeBotMessage } = require('./chatbotTriageService')
 const {
@@ -341,6 +342,8 @@ function classifyOutbound(msg, { triageMerged, absenceCfg, contarBot }) {
   if (!msg || msg.direcao !== 'out' || !msg.criado_em) return { tipo: null, valida: false }
   const isHuman = outboundQualificaParaAguardandoCliente(msg.texto, msg.autor_usuario_id, triageMerged, absenceCfg)
   if (isHuman) return { tipo: 'humana', valida: true }
+  // Follow-up automático (doc 45) nunca vale como resposta, nem com "contar bot" ligado.
+  if (ehMensagemFollowup(msg)) return { tipo: 'automacao', valida: false }
   if (contarBot) return { tipo: 'automacao', valida: true }
   const isBot = looksLikeBotMessage(String(msg.texto || ''), triageMerged) || msg.autor_usuario_id == null
   return { tipo: isBot ? 'automacao' : 'automacao', valida: false }

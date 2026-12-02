@@ -1,5 +1,9 @@
 const supabase = require('../../config/supabase')
 const { ehRespostaAusencia } = require('../../helpers/respostaAusenciaMarcador')
+const { ehMensagemFollowup } = require('../../helpers/followupMarcador')
+
+/** Automáticas que não contam como resposta ao cliente (docs 44 e 45). */
+const ehAutomaticaTransparente = (m) => ehRespostaAusencia(m.texto) || ehMensagemFollowup(m)
 const { isMissingTableError, duplicateKeyError } = require('./errors')
 const { buildAlertaSemRespostaResetPatch } = require('./cycle')
 
@@ -142,7 +146,7 @@ async function resetAlertaSemRespostaAoAssumirReaberta(
 async function fetchUltimaMensagem(company_id, conversa_id) {
   const { data, error } = await supabase
     .from('mensagens')
-    .select('id, conversa_id, criado_em, direcao, texto')
+    .select('id, conversa_id, criado_em, direcao, texto, autor_usuario_id')
     .eq('company_id', company_id)
     .eq('conversa_id', conversa_id)
     .order('criado_em', { ascending: false })
@@ -152,17 +156,17 @@ async function fetchUltimaMensagem(company_id, conversa_id) {
   if (error) throw new Error(error.message)
   // A resposta automática de ausência (Smart Status) não tira o cliente da espera: vale a
   // mensagem anterior a ela. Só consulta de novo neste caso.
-  if (data && ehRespostaAusencia(data.texto)) {
+  if (data && ehAutomaticaTransparente(data)) {
     const { data: anteriores, error: e2 } = await supabase
       .from('mensagens')
-      .select('id, conversa_id, criado_em, direcao, texto')
+      .select('id, conversa_id, criado_em, direcao, texto, autor_usuario_id')
       .eq('company_id', company_id)
       .eq('conversa_id', conversa_id)
       .order('criado_em', { ascending: false })
       .order('id', { ascending: false })
       .limit(20)
     if (e2) throw new Error(e2.message)
-    return (anteriores || []).find((m) => !ehRespostaAusencia(m.texto)) || data
+    return (anteriores || []).find((m) => !ehAutomaticaTransparente(m)) || data
   }
   return data || null
 }

@@ -22,6 +22,8 @@ const LOTE = 120
  * @param {Map<number, {direcao, criado_em}>} map alterado no lugar
  */
 async function restaurarClienteAguardando(companyId, map) {
+  // Follow-up automático (doc 45): também não é resposta. Nunca lança; no-op se a empresa não usa.
+  await require('../followup/ultimaMensagem').ignorarFollowups(companyId, map)
   try {
     if (!map || map.size === 0 || !(await empresaConfigurou(companyId))) return map
     const ids = [...map].filter(([, m]) => String(m?.direcao || '').toLowerCase() === 'out').map(([id]) => Number(id))
@@ -73,7 +75,8 @@ async function restaurarClienteAguardando(companyId, map) {
  */
 async function semRespostaAusencia(companyId) {
   const configurou = await empresaConfigurou(companyId)
-  return (query) => (configurou ? query.or(FILTRO_SEM_RESPOSTA_AUSENCIA) : query)
+  const semFollowup = await require('../followup/ultimaMensagem').semFollowup(companyId)
+  return (query) => semFollowup(configurou ? query.or(FILTRO_SEM_RESPOSTA_AUSENCIA) : query)
 }
 
 module.exports = { restaurarClienteAguardando, semRespostaAusencia }

@@ -482,6 +482,11 @@ describe('resposta automática', () => {
       await esperaNada(processarMensagemRecebida({ company_id: A.id, conversa_id: conv.id, mensagem: m }), 'ja_respondida')
       expect(await clienteEscreve(conv)).toMatchObject({ enviada: true })
     })
+    test('o follow-up de orçamento (doc 45) não responde o cliente: o aviso de ausência sai', async () => {
+      const m = await mensagem(conv, { quando: Date.now() - 2000 })
+      await mensagem(conv, { direcao: 'out', texto: require('../helpers/followupMarcador').assinarFollowup('Conseguiu analisar o orçamento?'), quando: Date.now() - 1000 })
+      expect(await processarMensagemRecebida({ company_id: A.id, conversa_id: conv.id, mensagem: m })).toMatchObject({ enviada: true })
+    })
     test('tabelas ausentes: nada quebra', async () => {
       if (banco.nome !== 'memoria') return
       banco.estado.tabelasAusentes = true

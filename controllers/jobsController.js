@@ -7,6 +7,7 @@ const crypto = require('crypto')
 const supabase = require('../config/supabase')
 const { restaurarClienteAguardando } = require('../services/disponibilidade/ultimaMensagem')
 const { ehRespostaAusencia } = require('../helpers/respostaAusenciaMarcador')
+const { ehMensagemFollowup } = require('../helpers/followupMarcador')
 const {
   DEFAULT_CHATBOT_CONFIG,
   validateChatbotConfig,
@@ -110,14 +111,15 @@ exports.timeoutInatividadeChatbot = async (req, res) => {
 
       const { data: mensagens } = await supabase
         .from('mensagens')
-        .select('conversa_id, criado_em, direcao, texto')
+        .select('conversa_id, criado_em, direcao, texto, autor_usuario_id')
         .eq('company_id', company_id)
         .in('conversa_id', conversaIds)
         .order('criado_em', { ascending: false })
 
       const ultimaPorConversa = {}
       ;(mensagens || []).forEach((m) => {
-        if (!ultimaPorConversa[m.conversa_id]) ultimaPorConversa[m.conversa_id] = m
+        // Follow-up automático (doc 45) é transparente: vale a mensagem anterior a ele.
+        if (!ultimaPorConversa[m.conversa_id] && !ehMensagemFollowup(m)) ultimaPorConversa[m.conversa_id] = m
       })
 
       const limite = new Date(Date.now() - encerrarMin * 60 * 1000)

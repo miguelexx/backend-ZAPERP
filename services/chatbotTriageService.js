@@ -13,6 +13,7 @@
 
 const supabase = require('../config/supabase')
 const { ehRespostaAusencia } = require('../helpers/respostaAusenciaMarcador')
+const { ehFollowup } = require('../helpers/followupMarcador')
 const { blocksTriage, createTriageSendGuard } = require('./triageConversationGuard')
 const { isUltramsgNumericQueueId, isRealWhatsAppId } = require('../helpers/whatsappMessageIdHelper')
 const { mapProviderSendResult } = require('./chat/outbound/providerResultMapper')
@@ -884,6 +885,8 @@ function looksLikeBotMessage(texto, config) {
   if (!t) return false
   // Resposta automática de ausência (Smart Status, doc 44): nunca é fala do atendente.
   if (ehRespostaAusencia(t)) return true
+  // Follow-up automático de orçamento (doc 45): idem.
+  if (ehFollowup(t)) return true
   const lower = t.toLowerCase()
   // Padrões típicos do bot
   if (lower.includes('opção inválida') || lower.includes('opcao invalida')) return true
@@ -1023,7 +1026,7 @@ async function hasHumanIntervenedRecently(supabaseClient, company_id, conversa_i
       .limit(40)
 
     if (!ultimas || ultimas.length === 0) return false
-    const ultimaOut = ultimas.find((m) => m.direcao === 'out' && !isInternalNoteRow(m) && !ehRespostaAusencia(m.texto))
+    const ultimaOut = ultimas.find((m) => m.direcao === 'out' && !isInternalNoteRow(m) && !ehRespostaAusencia(m.texto) && !ehFollowup(m.texto))
     if (!ultimaOut) return false
     if (looksLikeBotMessage(ultimaOut.texto, config)) return false
     return true

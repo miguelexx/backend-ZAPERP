@@ -317,6 +317,8 @@ server.listen(PORT, '0.0.0.0', () => {
     require('./services/rankingGamificado/rankingGamificadoScheduler').startRankingGamificadoScheduler(io)
     // Smart Status (doc 44): início/retorno automático das ausências. Sem empresa ativa, não faz nada.
     require('./services/disponibilidade/scheduler').startDisponibilidadeScheduler(io)
+    // Follow-up Inteligente (doc 45): desligado por padrão (FOLLOWUP_ENABLED); envia só se liberado.
+    require('./services/followup/scheduler').startFollowupScheduler(io)
     const { startDisparoWorker } = require('./workers/disparoWorker')
     startDisparoWorker(io)
     console.log('[WORKER] Disparo worker embutido na API (heartbeat + fila)')

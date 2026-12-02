@@ -17,6 +17,7 @@
  */
 const supabase = require('../config/supabase')
 const { ehEcoRespostaAusencia } = require('../helpers/respostaAusenciaMarcador')
+const { ehEcoFollowup, ehMensagemFollowup } = require('../helpers/followupMarcador')
 const { mapProviderSendResultComTransitoria, enviarSemEstourar } = require('./chat/outbound/providerResultMapper')
 const { getProvider } = require('./providers')
 const { resolveConversationProvider } = require('./chat/identity/conversationAddressService')
@@ -400,6 +401,10 @@ async function tryMarkWaitingAfterHumanOutbound({ company_id, conversa_id, texto
   if (autor_usuario_id == null && ehEcoRespostaAusencia(company_id, conversa_id, texto)) {
     return { marked: false, reason: 'resposta_automatica_ausencia' }
   }
+  // Eco do follow-up automático (doc 45): não é o vendedor falando, não mexe no "aguardando cliente".
+  if (autor_usuario_id == null && ehEcoFollowup(company_id, conversa_id, texto)) {
+    return { marked: false, reason: 'followup_automatico' }
+  }
   const ts = criado_em || new Date().toISOString()
   const { data: conv } = await supabase
     .from('conversas')
@@ -536,6 +541,20 @@ async function getLastMessage(conversa_id, company_id) {
     .order('id', { ascending: false })
     .limit(1)
     .maybeSingle()
+  // O follow-up automático (doc 45) é transparente: vale a mensagem anterior a ele. Sem isto, ele
+  // seria a última saída, não contaria como fala humana e a conversa NUNCA mais encerraria por
+  // ausência. Só consulta de novo neste caso.
+  if (ehMensagemFollowup(data)) {
+    const { data: anteriores } = await supabase
+      .from('mensagens')
+      .select('id, direcao, criado_em, autor_usuario_id, texto')
+      .eq('conversa_id', conversa_id)
+      .eq('company_id', company_id)
+      .order('criado_em', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(20)
+    return (anteriores || []).find((m) => !ehMensagemFollowup(m)) || data
+  }
   return data || null
 }
 

@@ -73,6 +73,10 @@ const PERMISSOES_CATALOGO = [
   { codigo: 'orcamentos.criar', nome: 'Criar orçamento no ERP', descricao: 'Confirmar e gravar o orçamento no ERP', categoria: 'Orçamentos', perfis: ['admin', 'supervisor', 'atendente'] },
   { codigo: 'orcamentos.ver_historico_empresa', nome: 'Ver histórico da empresa', descricao: 'Ver orçamentos de toda a empresa, não só os das próprias conversas', categoria: 'Orçamentos', perfis: ['admin', 'supervisor'] },
 
+  // --- FOLLOW-UP INTELIGENTE (doc 45) ---
+  { codigo: 'followup.ver', nome: 'Ver o Follow-up Inteligente', descricao: 'Acompanhar, reprogramar e cancelar os follow-ups dos próprios orçamentos', categoria: 'Orçamentos', perfis: ['admin', 'supervisor', 'atendente'] },
+  { codigo: 'followup.configurar', nome: 'Configurar o Follow-up Inteligente', descricao: 'Ativar, definir tempo e mensagem e escolher os atendentes que participam', categoria: 'Orçamentos', perfis: ['admin'] },
+
   // --- DISPONIBILIDADE (Smart Status, doc 44) ---
   // Só têm efeito em empresa com o Smart Status ativo. Códigos pontilhados (ver nota acima).
   { codigo: 'disponibilidade.ver', nome: 'Ver a própria disponibilidade', descricao: 'Abrir "Minha disponibilidade" na tela de atendimento', categoria: 'Disponibilidade', perfis: ['admin', 'supervisor', 'atendente'] },

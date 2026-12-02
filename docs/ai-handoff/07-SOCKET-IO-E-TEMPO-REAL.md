@@ -39,6 +39,8 @@ Handlers adicionais do chat interno mantêm presença/last-seen em `socket/inter
 | Chat interno | `internal_chat:conversation_created`, `internal_chat:message_created`, `internal_chat:conversation_read`. |
 | Disparo | `disparo_campanha_iniciada`, `disparo_campanha_pausada`, `disparo_campanha_retomada`, `disparo_campanha_cancelada`, `disparo_campanha_concluida`, `disparo_item_atualizado`, `disparo_instancia_desconectada`, `disparo_limite_atingido`, `disparo_optout_registrado`, `disparo_optout_reativado`, `disparo_resposta_vinculada`; aliases `disparo_optout`, `disparo_resposta`, `disparo_reconciliado`. |
 
+**Prévia antes do insert (01/12/2026):** a mensagem que reabre ou cria a conversa só é gravada depois do chatbot (segundos). Por isso o webhook emite antes um `conversa_atualizada` com `ultima_mensagem_preview` (`webhookInbound/previaReabertura.js`) e põe a mesma prévia no `nova_conversa`. Sempre ESCOPADO a quem pode ver; `conversa_reaberta` e os fallbacks vão à sala da empresa e não levam texto do cliente. Teste: `tests/previaCardInbound.test.js`.
+
 Payloads normalmente carregam ids, status e a entidade necessária para atualização incremental. Dados sensíveis do provider não devem ser incluídos. Alguns emissores publicam em empresa + conversa/usuário; antes de ampliar payload, revisar visibilidade de atendente/departamento, pois pertencer ao tenant não implica acesso a toda conversa.
 
 ## Reconexão, listeners e escala

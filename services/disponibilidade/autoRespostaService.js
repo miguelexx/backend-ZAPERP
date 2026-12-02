@@ -20,6 +20,7 @@ const supabase = require('../../config/supabase')
 const { fusoDaEmpresa } = require('./fuso')
 const { assinarRespostaAusencia, ehRespostaAusencia, lembrarRespostaAusencia } = require('../../helpers/respostaAusenciaMarcador')
 const { primeiroNomeUtilizavel } = require('../../helpers/contactEnrichment')
+const { ehFollowup } = require('../../helpers/followupMarcador')
 const { TIPOS, EVENTOS } = require('./constantes')
 const { empresaAtiva } = require('./gate')
 const { carregarAtendente } = require('./configService')
@@ -92,7 +93,8 @@ async function jaHouveSaidaDepoisDe(company_id, conversa_id, gatilhoIso) {
     .gte('criado_em', gatilhoIso)
     .limit(20)
   if (error) throw error
-  return (data || []).some((m) => !ehRespostaAusencia(m.texto))
+  // O follow-up (doc 45) não responde o cliente: não pode calar o aviso de ausência.
+  return (data || []).some((m) => !ehRespostaAusencia(m.texto) && !ehFollowup(m.texto))
 }
 
 /** @returns {Promise<{id:number}|null>} null = outra execução já é dona desta resposta */
