@@ -105,6 +105,39 @@ Volume em 24/11/2026, antes de rodar: 579 conversas · 9.749 mensagens · 435 cl
 atendimentos · 6 mensagens de chat interno. Preservados: 11 usuários · 8 departamentos · 1
 instância de WhatsApp.
 
+## `COMPANY_9_*.sql` — esvaziar a empresa 9 por completo (vai ser substituída)
+
+Diferente de todos os anteriores: aqui **nada é preservado** além da linha da empresa em
+`public.empresas` (id 9). Saem os atendentes, os departamentos, a instância de WhatsApp, o chatbot,
+as tags, as respostas salvas e todo o histórico. A linha da empresa fica para o id 9 ser
+reaproveitado pela empresa nova (é só dar `UPDATE` em nome/configurações); o `DELETE` dela está
+comentado no fim do `_4_`.
+
+**A ordem é invertida em relação aos `COMPANY_3_*`/`COMPANY_19_*`: os usuários saem ANTES.**
+`usuarios.departamento_id` referencia `departamentos(id)` com `NO ACTION`, então atendente vivo
+trava o `DELETE` de `departamentos` e abortaria a limpeza inteira. O `_4_` checa isso na entrada e
+recusa com mensagem explícita se ainda houver atendente.
+
+| Ordem | Arquivo | O que faz |
+|---|---|---|
+| 1 | `COMPANY_9_0_MENSAGENS_EM_LOTES.sql` | Opcional. Esvazia `mensagens` em lotes de 20 mil — deixa o `SET NULL` do `_2_` rápido. Repita até dar 0. |
+| 2 | `COMPANY_9_1_USUARIOS_SIMULAR.sql` | **Só leitura.** Lista os atendentes e o efeito por FK. Rode antes e depois do `_2_`. |
+| 3 | `COMPANY_9_2_USUARIOS_APAGAR.sql` | Apaga **todos** os atendentes — `v_manter_ids` vazio de propósito. |
+| 4 | `COMPANY_9_3_SIMULAR.sql` | **Só leitura.** Primeira linha mostra o **nome** da empresa 9 — confira. Não aparece nenhum `MANTER`, é esperado. |
+| 5 | `COMPANY_9_4_APAGAR_TUDO.sql` | Apaga o resto. Transação única; travou ou sobrou linha, faz rollback de tudo. |
+
+Usa a ETAPA A corrigida dos `COMPANY_3_*` (trata também linha órfã/cross-tenant). Antes de ligar a
+empresa nova: **desconecte ou reaponte o número no painel do UltraMSG/Whapi** — apagar
+`whatsapp_instances` não mexe no provider, e o webhook continua chegando para uma instância que não
+resolve mais para empresa nenhuma. A mídia no R2/Storage também não é apagada.
+
+## ⚠️ `COMPANY_19_4_USUARIOS_APAGAR.sql` está corrompido
+
+O arquivo tem **2 bytes** (conteúdo `dx`) — o script foi perdido em algum momento depois de
+documentado aqui. Se precisar dele de novo, reconstrua a partir do `COMPANY_3_4_USUARIOS_APAGAR.sql`
+trocando `v_company` para 19 e deixando `v_manter_ids` vazio (é o que o `COMPANY_9_2_` faz para a
+empresa 9).
+
 ## `REMOVER_EMPRESA_32_GJ_DUPLICADA.sql` — tirar a GJ duplicada
 
 Em 24/11/2026 a empresa 19 ("Maranata") foi **renomeada para GJ** e ficou com a instância

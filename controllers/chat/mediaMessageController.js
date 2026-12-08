@@ -29,6 +29,7 @@ const {
   despachoConhecido,
 } = require('../../services/chat/outbound/outboundDispatchRegistry')
 const { parseTimestampSemFusoComoUtc } = require('../../helpers/timestampApiCompat')
+const { imageDimsFromFile, withMediaDims } = require('../../helpers/mediaDims')
 const {
   AVISO_CITACAO_NAO_ENVIADA,
   normalizarReplyMeta,
@@ -297,6 +298,12 @@ async function enviarArquivoProcessarUm(req, file, { company_id, user_id, conver
     ...(clientTempId && !isDbDedupeUnavailable() ? { client_temp_id: clientTempId } : {}),
     ...(audioDuracaoSec != null ? { audio_duracao_sec: audioDuracaoSec } : {}),
     ...(replyMeta ? { reply_meta: replyMeta } : {}),
+  }
+  // Largura × altura da foto/figurinha lidas do cabeçalho do arquivo: em outro aparelho (ou depois
+  // do F5) a bolha nasce na forma certa ao abrir a conversa, sem moldura quadrada que muda à vista.
+  if (tipo === 'imagem' || tipo === 'sticker') {
+    const dims = imageDimsFromFile(fileWork?.path)
+    if (dims) insertArquivoPayload.reply_meta = withMediaDims(insertArquivoPayload.reply_meta, dims)
   }
 
   let msg = linhaOrfa

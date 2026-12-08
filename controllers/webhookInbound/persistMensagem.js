@@ -11,6 +11,7 @@ const supabaseDefault = require('../../config/supabase')
 const { selectSingleMensagemByWhatsappId, updateSingleMensagemByWhatsappId, preserveMediaFieldsOnWebhookFallback } = require('./whatsappIdLookup')
 const { tipoQualificaPersistencia } = require('../../services/inboundMediaPersistenceService')
 const { normalizarTimestampSemFusoAmbiguoParaApi } = require('../../helpers/timestampApiCompat')
+const { withMediaDims } = require('../../helpers/mediaDims')
 const {
   buildEditadaDbUpdates,
   isMissingEditadaColumnError,
@@ -257,7 +258,7 @@ function nomeArquivoDoTexto(texto) {
 function applyInboundMediaFields(insertMsg, media) {
   const {
     type, imageUrl, documentUrl, audioUrl, videoUrl, stickerUrl,
-    locationUrl, locationMeta, contactMeta, pollMeta, productMeta, orderMeta, linkPreviewMeta, adMeta, fileName, diag = {},
+    locationUrl, locationMeta, contactMeta, pollMeta, productMeta, orderMeta, linkPreviewMeta, adMeta, mediaDims, fileName, diag = {},
   } = media || {}
 
   if (type === 'image' && imageUrl) {
@@ -339,6 +340,11 @@ function applyInboundMediaFields(insertMsg, media) {
   // image, media_type, source_url, source_type, … }. Mesmo merge do link_preview (tipo segue texto).
   if (adMeta && typeof adMeta === 'object' && (adMeta.title || adMeta.body || adMeta.image || adMeta.source_url)) {
     insertMsg.reply_meta = { ...(insertMsg.reply_meta && typeof insertMsg.reply_meta === 'object' ? insertMsg.reply_meta : {}), ad: adMeta }
+  }
+  // Largura × altura da foto/vídeo/figurinha (Whapi): a bolha nasce na forma certa ao abrir a
+  // conversa, sem a moldura quadrada que mudava de altura à vista. Merge, como os demais.
+  if (mediaDims && (insertMsg.tipo === 'imagem' || insertMsg.tipo === 'video' || insertMsg.tipo === 'sticker')) {
+    insertMsg.reply_meta = withMediaDims(insertMsg.reply_meta, mediaDims)
   }
   // Demais tipos: já têm texto preenchido; tipo padrão é texto (não seta insertMsg.tipo).
   return insertMsg

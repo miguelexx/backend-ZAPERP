@@ -24,6 +24,7 @@ const { emitirParaUsuario } = require('../../services/chat/realtime/chatRealtime
 const { assertPermissaoConversa } = require('../../services/chat/access/conversationPolicy')
 const { enrichMensagensComAutorUsuario } = require('../../services/chat/presentation/messageAuthorEnrichment')
 const { enrichReplyMetaSnippets } = require('../../services/chat/presentation/replyMetaSnippetEnrichment')
+const { enrichMediaDimsFromUploads } = require('../../services/chat/presentation/mediaDimsEnrichment')
 const { marcarComoLidaPorUsuario } = require('../../services/chat/unread/conversationUnreadService')
 const { loadWhatsappInstanceMetaMap } = require('../../services/chat/read/conversationLookups')
 
@@ -422,6 +423,13 @@ exports.detalharChat = async (req, res) => {
       )
     } catch (replyErr) {
       console.warn('[detalharChat] enriquecer citações:', replyErr?.message || replyErr)
+    }
+    // Largura × altura das fotos antigas (sem reply_meta.media_dims) lidas do cabeçalho em /uploads:
+    // a bolha nasce na forma certa e a conversa não "pula" ao abrir. Best-effort.
+    if (!modoLista) try {
+      mensagensFormatadas = await enrichMediaDimsFromUploads(mensagensFormatadas)
+    } catch (dimsErr) {
+      console.warn('[detalharChat] medidas das fotos:', dimsErr?.message || dimsErr)
     }
     const whatsappInstanceMeta = safeWhatsappInstanceMeta(whatsappInstanceMetaMap.get(Number(conversa.whatsapp_instance_id)))
 

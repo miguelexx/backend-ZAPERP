@@ -1837,3 +1837,24 @@ copia a chave canônica (telefone com +55 — sem ele o banco lê como CPF; CPF/
 
 **Em aberto:** `PUT /chats/pix-config` não exige perfil — qualquer atendente troca a chave Pix da
 empresa. Testes: `pixReserva.test.js`, `pixEnvioController.test.js`, `pixCard.test.js`.
+
+## Largura × altura da mídia na mensagem — `reply_meta.media_dims` (08/12/2026, não deployado)
+
+**Problema:** ao entrar numa conversa com fotos a bolha nascia quadrada e só tomava a forma real
+quando o arquivo decodificava (proxy 1,3–2s), já com a conversa à vista — as bolhas em volta
+"pulavam" por segundos (5.ª rodada do salto ao abrir; frontend doc 14).
+
+**O que mudou (sem migration — `reply_meta` é jsonb e já existe):**
+- `helpers/mediaDims.js`: `dimsFromWhapiMedia` (campos `width`/`height` do objeto de mídia do Whapi),
+  `imageDimsFromBuffer`/`imageDimsFromFile` (cabeçalho PNG, JPEG com EXIF 5–8 trocando w/h, GIF,
+  WebP — sem dependência) e `withMediaDims` (merge, não apaga citação).
+- Inbound Whapi: normalizador → `mediaDims` → `extractMessage` → `applyInboundMediaFields` grava
+  `reply_meta.media_dims` em `imagem`/`video`/`sticker` (gif/short entram como vídeo).
+- Envio pelo sistema (`mediaMessageController`): foto/figurinha têm o cabeçalho do arquivo enviado lido.
+- Fotos antigas: `services/chat/presentation/mediaDimsEnrichment.js` lê o cabeçalho do arquivo em
+  `/uploads` no `GET /chats/:id` (não no `?lista=1`). Só leitura, ≤80 por página, 128 KB por arquivo,
+  cache em memória por nome. Nunca grava no banco; falha devolve a mensagem como veio.
+- `media_dims` NÃO é citação: as rotinas de citação olham `name`/`snippet`/`thumb`/`replyToId`.
+
+**Testes:** `tests/mediaDimsAbertura.test.js`. **Residual:** vídeo antigo, UltraMSG sem arquivo local
+e mídia fora de `/uploads` seguem sem medidas (o frontend desliza a moldura como antes).

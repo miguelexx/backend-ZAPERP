@@ -626,6 +626,8 @@ function extractMessage(payload) {
   const linkPreviewMeta = (payload.linkPreviewMeta && typeof payload.linkPreviewMeta === 'object') ? payload.linkPreviewMeta : null
   // Anúncio "clique para WhatsApp" (Whapi context.ad): o normalizador anexou payload.adMeta. Só repassa.
   const adMeta = (payload.adMeta && typeof payload.adMeta === 'object') ? payload.adMeta : null
+  // Largura × altura da mídia (normalizador Whapi): vira reply_meta.media_dims. Só repassa.
+  const mediaDims = (payload.mediaDims && typeof payload.mediaDims === 'object') ? payload.mediaDims : null
 
   let pollMeta = null
   if (type === 'poll') {
@@ -698,7 +700,8 @@ function extractMessage(payload) {
     productMeta,
     orderMeta,
     linkPreviewMeta,
-    adMeta
+    adMeta,
+    mediaDims
   }
 }
 

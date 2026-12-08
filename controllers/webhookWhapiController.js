@@ -13,6 +13,7 @@
 const { normalizePhoneBR } = require('../helpers/phoneHelper')
 const webhookCoreController = require('./webhookZapiController')
 const supabase = require('../config/supabase')
+const { dimsFromWhapiMedia } = require('../helpers/mediaDims')
 const {
   buildEditadaDbUpdates,
   isMissingEditadaColumnError,
@@ -1152,6 +1153,11 @@ function normalizeWhapiMessageToInternal(m, ctx = {}) {
   const documentUrl = (type === 'document' || type === 'file') ? mediaLink(m.document ?? m.file) : null
   const stickerUrl = type === 'sticker' ? mediaLink(m.sticker) : null
   const captionText = m[type]?.caption ?? m.caption ?? null
+  // Largura × altura que o Whapi manda na mídia: a bolha nasce na forma certa ao abrir a conversa
+  // (sem isto a moldura nascia quadrada e mudava de altura à vista — "pulo" ao entrar).
+  const mediaDims = (type === 'image' || isVideoLike || type === 'sticker')
+    ? dimsFromWhapiMedia(m[type] ?? (isVideoLike ? m.video : null))
+    : null
   const fileName = m.document?.file_name ?? m.document?.filename ?? m.file?.filename ?? null
 
   // Reação: emoji + alvo.
@@ -1285,6 +1291,7 @@ function normalizeWhapiMessageToInternal(m, ctx = {}) {
     ...(orderRef ? { orderRef } : {}),
     ...(linkPreviewMeta ? { linkPreviewMeta } : {}),
     ...(adMeta ? { adMeta } : {}),
+    ...(mediaDims ? { mediaDims } : {}),
     isEdit,
   }
 }
