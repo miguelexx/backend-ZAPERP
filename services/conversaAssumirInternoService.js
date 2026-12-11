@@ -3,6 +3,8 @@ const { isGroupConversation, isClosedAttendanceStatus } = require('../helpers/co
 const { registrarAtendimento } = require('./atendimentosRegistroService')
 const { clearReabertaFaltaInteracao } = require('../helpers/reabertaFaltaInteracaoHelper')
 const { resetAlertaSemRespostaAoAssumirReaberta } = require('./atendimentoSemRespostaService')
+const { instanciasPermitidasDoUsuario } = require('./chat/access/usuarioWhatsappInstanceAccess')
+const { atendentePodeVerNumero } = require('./chat/access/usuarioWhatsappInstanceAccessRules')
 
 /**
  * Assumir = um humano passou a cuidar da conversa. Se ela ainda estava "aguardando resposta de
@@ -54,16 +56,27 @@ async function executarAssumirConversa({
 
   const { data: atual, error: errAtual } = await supabase
     .from('conversas')
-    .select('id, atendente_id, departamento_id, tipo, telefone, status_atendimento, reaberta_falta_interacao_em')
+    .select('id, atendente_id, departamento_id, tipo, telefone, status_atendimento, reaberta_falta_interacao_em, whatsapp_instance_id')
     .eq('company_id', company_id)
     .eq('id', conversa_id)
     .single()
 
+  // Inexistente/outra empresa: `.single()` devolve PGRST116 — é 404, não 500.
+  if (errAtual && String(errAtual.code || '') === 'PGRST116') {
+    return { ok: false, status: 404, error: 'Conversa não encontrada', conversa: null }
+  }
   if (errAtual) return { ok: false, status: 500, error: errAtual.message, conversa: null }
   if (!atual) return { ok: false, status: 404, error: 'Conversa não encontrada', conversa: null }
 
   if (isGroupConversation(atual)) {
     return { ok: false, status: 400, error: 'Grupos são apenas visuais. Não é possível assumir conversa de grupo.', conversa: null }
+  }
+
+  // Trava por número WhatsApp (gate mais externo, igual a assertPermissaoConversa): quem não vê
+  // o número não pode assumir — a conversa ficava atribuída a alguém que recebia 403 ao abri-la.
+  const permitidas = await instanciasPermitidasDoUsuario(company_id, user_id)
+  if (!atendentePodeVerNumero(permitidas, atual.whatsapp_instance_id)) {
+    return { ok: false, status: 403, error: 'Conversa de um número que você não pode ver', conversa: null }
   }
 
   if (bloquearEncerrada && isClosedAttendanceStatus(atual.status_atendimento)) {
@@ -183,7 +196,12 @@ async function executarAssumirConversa({
     para_usuario_id: user_id,
     observacao
   })
-  if (resultAt.error) return { ok: false, status: 500, error: resultAt.error.message, conversa: null }
+  // A conversa JÁ está assumida no banco: devolver 500 por causa do histórico fazia o frontend
+  // reverter o card para "sem responsável" sem realtime (mesmo padrão de encerrar/reabrir/transferir).
+  if (resultAt.error) {
+    console.error('[assumir] registrarAtendimento:', resultAt.error?.message || resultAt.error)
+    return { ok: true, status: 200, error: null, conversa: data, atendimento: null }
+  }
 
   return { ok: true, status: 200, error: null, conversa: data, atendimento: resultAt.atendimento }
 }

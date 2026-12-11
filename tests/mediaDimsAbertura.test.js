@@ -156,3 +156,204 @@ describe('detalhe da conversa: fotos antigas ganham media_dims pelo arquivo em /
     expect(await enrichMediaDimsFromUploads(entrada)).toBe(entrada)
   })
 })
+
+describe('vídeo (MP4) e R2 — 11/12/2026', () => {
+  const { videoDimsFromBuffer } = require('../helpers/mediaDims')
+
+  function box(type, payload) {
+    const b = Buffer.alloc(8 + payload.length)
+    b.writeUInt32BE(8 + payload.length, 0); b.write(type, 4, 'latin1'); payload.copy(b, 8)
+    return b
+  }
+  function mp4(w, h, { rot90 = false, v1 = false } = {}) {
+    const head = Buffer.alloc(v1 ? 52 : 40)
+    head[0] = v1 ? 1 : 0
+    const matrix = Buffer.alloc(36)
+    if (rot90) { matrix.writeInt32BE(0, 0); matrix.writeInt32BE(65536, 4); matrix.writeInt32BE(-65536, 12) }
+    else { matrix.writeInt32BE(65536, 0); matrix.writeInt32BE(65536, 16) }
+    matrix.writeInt32BE(0x40000000, 32)
+    const wh = Buffer.alloc(8); wh.writeUInt32BE(w * 65536, 0); wh.writeUInt32BE(h * 65536, 4)
+    const audio = box('trak', box('tkhd', Buffer.concat([Buffer.alloc(v1 ? 52 : 40), Buffer.alloc(36), Buffer.alloc(8)])))
+    const video = box('trak', box('tkhd', Buffer.concat([head, matrix, wh])))
+    return Buffer.concat([box('ftyp', Buffer.from('isom0000')), box('moov', Buffer.concat([audio, video])), box('mdat', Buffer.alloc(32))])
+  }
+
+  test('largura × altura pelo tkhd da faixa de vídeo (ignora a de áudio, 0×0)', () => {
+    expect(videoDimsFromBuffer(mp4(1280, 720))).toEqual({ w: 1280, h: 720 })
+    expect(videoDimsFromBuffer(mp4(720, 1280, { v1: true }))).toEqual({ w: 720, h: 1280 })
+  })
+  test('vídeo gravado em pé (matriz de 90°) troca largura e altura', () => {
+    expect(videoDimsFromBuffer(mp4(1920, 1080, { rot90: true }))).toEqual({ w: 1080, h: 1920 })
+  })
+  test('sem moov no trecho, ou não-MP4, devolve null', () => {
+    const semMoov = Buffer.concat([box('ftyp', Buffer.from('isom0000')), box('mdat', Buffer.alloc(64))])
+    expect(videoDimsFromBuffer(semMoov)).toBeNull()
+    expect(videoDimsFromBuffer(png(10, 10))).toBeNull()
+  })
+
+  describe('enriquecimento: R2, orçamento de tempo e gravação no banco', () => {
+    beforeEach(() => jest.resetModules())
+    afterEach(() => { jest.resetModules(); jest.dontMock('../config/r2'); jest.dontMock('../services/storage/r2Client') })
+
+    function fakeSupabase(linhas) {
+      const updates = []
+      const api = {
+        updates,
+        from() {
+          const q = { _f: {}, _upd: null }
+          q.select = () => q
+          q.eq = (k, v) => { q._f[k] = v; return q }
+          q.update = (v) => { q._upd = v; return q }
+          q.maybeSingle = async () => ({ data: linhas.find((l) => l.id === q._f.id && l.company_id === q._f.company_id) || null, error: null })
+          q.then = (res, rej) => {
+            if (q._upd) updates.push({ id: q._f.id, company_id: q._f.company_id, ...q._upd })
+            return Promise.resolve({ error: null }).then(res, rej)
+          }
+          return q
+        },
+      }
+      return api
+    }
+    const esperar = (ms) => new Promise((r) => setTimeout(r, ms))
+
+    test('foto no R2 ganha medidas (Range) e a linha é gravada com merge', async () => {
+      jest.doMock('../config/r2', () => ({ ...jest.requireActual('../config/r2'), isR2Configured: () => true }))
+      const pedidos = []
+      jest.doMock('../services/storage/r2Client', () => ({ getObjectHead: async (k) => { pedidos.push(k); return jpeg(4000, 3000, 6) } }))
+      const { enrichMediaDimsFromUploads } = require('../services/chat/presentation/mediaDimsEnrichment')
+      const sb = fakeSupabase([{ id: 10, company_id: 1, reply_meta: { name: 'Ana', snippet: 'oi' } }])
+      const out = await enrichMediaDimsFromUploads(
+        [{ id: 10, tipo: 'imagem', url: '/media/r2/media/1/2026/12/imagem/abc.jpg', reply_meta: { name: 'Ana', snippet: 'oi' } }],
+        { company_id: 1, supabase: sb }
+      )
+      expect(pedidos).toEqual(['media/1/2026/12/imagem/abc.jpg'])
+      expect(out[0].reply_meta).toEqual({ name: 'Ana', snippet: 'oi', media_dims: { w: 3000, h: 4000 } })
+      await esperar(20)
+      expect(sb.updates).toEqual([{ id: 10, company_id: 1, reply_meta: { name: 'Ana', snippet: 'oi', media_dims: { w: 3000, h: 4000 } } }])
+    })
+
+    test('R2 lento: a resposta não espera além do orçamento; grava quando chegar', async () => {
+      jest.doMock('../config/r2', () => ({ ...jest.requireActual('../config/r2'), isR2Configured: () => true }))
+      jest.doMock('../services/storage/r2Client', () => ({ getObjectHead: async () => { await esperar(120); return png(720, 1280) } }))
+      const { enrichMediaDimsFromUploads } = require('../services/chat/presentation/mediaDimsEnrichment')
+      const sb = fakeSupabase([{ id: 11, company_id: 1, reply_meta: null }])
+      const entrada = [{ id: 11, tipo: 'imagem', url: '/media/r2/media/1/2026/12/imagem/x.png' }]
+      const t0 = Date.now()
+      const out = await enrichMediaDimsFromUploads(entrada, { company_id: 1, supabase: sb, budgetMs: 30 })
+      expect(Date.now() - t0).toBeLessThan(110)
+      expect(out).toBe(entrada)
+      await esperar(160)
+      expect(sb.updates).toEqual([{ id: 11, company_id: 1, reply_meta: { media_dims: { w: 720, h: 1280 } } }])
+    })
+
+    test('R2 sem configuração, chave suspeita ou linha que já ganhou medidas: nada a fazer', async () => {
+      jest.doMock('../config/r2', () => ({ ...jest.requireActual('../config/r2'), isR2Configured: () => false }))
+      const { enrichMediaDimsFromUploads, chaveR2 } = require('../services/chat/presentation/mediaDimsEnrichment')
+      const entrada = [{ id: 1, tipo: 'imagem', url: '/media/r2/media/1/2026/12/imagem/a.jpg' }]
+      expect(await enrichMediaDimsFromUploads(entrada, { company_id: 1 })).toBe(entrada)
+      expect(chaveR2('/media/r2/../segredo')).toBeNull()
+      expect(chaveR2('/media/r2/media/1/a%20b.jpg')).toBe('media/1/a b.jpg')
+      expect(chaveR2('/media/r2/outra/1/a.jpg')).toBeNull()
+      expect(chaveR2('/media/r2/media/2/a.jpg', 1)).toBeNull()
+      expect(chaveR2('/media/r2/media/12/a.jpg', 1)).toBeNull()
+      expect(chaveR2('/media/r2/media/1/a.jpg', 1)).toBe('media/1/a.jpg')
+    })
+
+    test('objeto de OUTRA empresa no R2 nunca é lido', async () => {
+      jest.doMock('../config/r2', () => ({ ...jest.requireActual('../config/r2'), isR2Configured: () => true }))
+      const pedidos = []
+      jest.doMock('../services/storage/r2Client', () => ({ getObjectHead: async (k) => { pedidos.push(k); return png(10, 10) } }))
+      const { enrichMediaDimsFromUploads } = require('../services/chat/presentation/mediaDimsEnrichment')
+      const entrada = [{ id: 20, tipo: 'imagem', url: '/media/r2/media/2/2026/12/imagem/z.png' }]
+      expect(await enrichMediaDimsFromUploads(entrada, { company_id: 1, supabase: fakeSupabase([]) })).toBe(entrada)
+      expect(pedidos).toEqual([])
+    })
+
+    test('objeto inexistente (404 → Buffer vazio) é lembrado; erro de rede (null) não', async () => {
+      jest.doMock('../config/r2', () => ({ ...jest.requireActual('../config/r2'), isR2Configured: () => true }))
+      const pedidos = []
+      jest.doMock('../services/storage/r2Client', () => ({
+        getObjectHead: async (k) => { pedidos.push(k); return k.endsWith('sumiu.png') ? Buffer.alloc(0) : null },
+      }))
+      const { enrichMediaDimsFromUploads } = require('../services/chat/presentation/mediaDimsEnrichment')
+      const msgs = [
+        { id: 21, tipo: 'imagem', url: '/media/r2/media/1/2026/12/imagem/sumiu.png' },
+        { id: 22, tipo: 'imagem', url: '/media/r2/media/1/2026/12/imagem/rede.png' },
+      ]
+      await enrichMediaDimsFromUploads(msgs, { company_id: 1, supabase: fakeSupabase([]) })
+      await enrichMediaDimsFromUploads(msgs, { company_id: 1, supabase: fakeSupabase([]) })
+      expect(pedidos.filter((k) => k.endsWith('sumiu.png'))).toHaveLength(1)
+      expect(pedidos.filter((k) => k.endsWith('rede.png'))).toHaveLength(2)
+    })
+
+    test('no máximo 6 leituras ao mesmo tempo', async () => {
+      jest.doMock('../config/r2', () => ({ ...jest.requireActual('../config/r2'), isR2Configured: () => true }))
+      let ativas = 0
+      let pico = 0
+      jest.doMock('../services/storage/r2Client', () => ({
+        getObjectHead: async () => { ativas++; pico = Math.max(pico, ativas); await esperar(15); ativas--; return png(30, 40) },
+      }))
+      const { enrichMediaDimsFromUploads } = require('../services/chat/presentation/mediaDimsEnrichment')
+      const msgs = Array.from({ length: 20 }, (_, i) => ({ id: 100 + i, tipo: 'imagem', url: `/media/r2/media/1/2026/12/imagem/f${i}.png` }))
+      const out = await enrichMediaDimsFromUploads(msgs, { company_id: 1, supabase: fakeSupabase([]), budgetMs: 1000 })
+      expect(pico).toBeLessThanOrEqual(6)
+      expect(out.every((m) => m.reply_meta?.media_dims?.w === 30)).toBe(true)
+    })
+
+    test('linha que já tem media_dims no banco não é sobrescrita', async () => {
+      jest.doMock('../config/r2', () => ({ ...jest.requireActual('../config/r2'), isR2Configured: () => true }))
+      jest.doMock('../services/storage/r2Client', () => ({ getObjectHead: async () => png(100, 200) }))
+      const { enrichMediaDimsFromUploads } = require('../services/chat/presentation/mediaDimsEnrichment')
+      const sb = fakeSupabase([{ id: 12, company_id: 1, reply_meta: { media_dims: { w: 9, h: 9 } } }])
+      await enrichMediaDimsFromUploads([{ id: 12, tipo: 'imagem', url: '/media/r2/media/1/2026/12/imagem/y.png' }], { company_id: 1, supabase: sb })
+      await esperar(20)
+      expect(sb.updates).toEqual([])
+    })
+  })
+})
+
+describe('r2Client.getObjectHead', () => {
+  const realFetch = global.fetch
+  afterEach(() => { global.fetch = realFetch; jest.resetModules(); jest.dontMock('../config/r2') })
+  function corpo(bytesTotal, pedaco = 16384) {
+    let enviado = 0
+    let cancelado = false
+    const stream = new ReadableStream({
+      pull(ctrl) {
+        if (cancelado || enviado >= bytesTotal) return ctrl.close()
+        const n = Math.min(pedaco, bytesTotal - enviado)
+        enviado += n
+        ctrl.enqueue(new Uint8Array(n))
+      },
+      cancel() { cancelado = true },
+    })
+    return { stream, lidos: () => enviado }
+  }
+  function carregar() {
+    jest.doMock('../config/r2', () => ({
+      ...jest.requireActual('../config/r2'),
+      getR2Config: () => ({ accountId: 'a', accessKeyId: 'k', secretAccessKey: 's', bucket: 'b', endpoint: 'https://r2.example.com', region: 'auto', service: 's3' }),
+    }))
+    return require('../services/storage/r2Client')
+  }
+
+  test('servidor que ignora o Range (200 com o arquivo todo): para em `bytes`, não baixa tudo', async () => {
+    const c = corpo(50 * 1024 * 1024)
+    let headers = null
+    global.fetch = jest.fn(async (_u, opts) => { headers = opts.headers; return new Response(c.stream, { status: 200 }) })
+    const { getObjectHead } = carregar()
+    const buf = await getObjectHead('media/1/x.mp4', 131072)
+    expect(headers.Range).toBe('bytes=0-131071')
+    expect(buf.length).toBe(131072)
+    expect(c.lidos()).toBeLessThan(400 * 1024)
+  })
+  test('404 → Buffer vazio; 500/erro → null', async () => {
+    const { getObjectHead } = carregar()
+    global.fetch = jest.fn(async () => new Response('nao', { status: 404 }))
+    expect((await getObjectHead('media/1/a.jpg')).length).toBe(0)
+    global.fetch = jest.fn(async () => new Response('x', { status: 500 }))
+    expect(await getObjectHead('media/1/a.jpg')).toBeNull()
+    global.fetch = jest.fn(async () => { throw new Error('rede') })
+    expect(await getObjectHead('media/1/a.jpg')).toBeNull()
+  })
+})

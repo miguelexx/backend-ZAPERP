@@ -469,10 +469,23 @@ exports.abrirConversaCliente = async (req, res) => {
   try {
     const io = req.app.get('io')
     const { company_id, id: usuario_id } = req.user
-    const { cliente_id, whatsapp_instance_id } = req.body
+    const { cliente_id } = req.body
+    let { whatsapp_instance_id } = req.body
 
     if (!cliente_id) {
       return res.status(400).json({ error: 'cliente_id é obrigatório' })
+    }
+
+    // Trava "visibilidade por número" (mesma regra de criarGrupo): quem só vê alguns números
+    // não abre/cria conversa nos outros — ela nasceria num número que a pessoa não vê.
+    const permitidasAbrir = await instanciasPermitidasDoUsuario(company_id, usuario_id)
+    const semPedidoAbrir = whatsapp_instance_id == null || String(whatsapp_instance_id).trim() === ''
+    if (semPedidoAbrir && permitidasAbrir && permitidasAbrir.size === 1) whatsapp_instance_id = [...permitidasAbrir][0]
+    if (!semPedidoAbrir && !atendentePodeVerNumero(permitidasAbrir, whatsapp_instance_id)) {
+      return res.status(403).json({
+        codigo: 'NUMERO_SEM_ACESSO',
+        error: 'Você não tem acesso a este número WhatsApp. Escolha um dos seus números.',
+      })
     }
 
     const cid = Number(company_id)
@@ -487,14 +500,24 @@ exports.abrirConversaCliente = async (req, res) => {
       return res.status(404).json({ error: 'Cliente não encontrado' })
     }
 
-    const r = await ensureConversaForCliente({ company_id, usuario_id, cliente, whatsapp_instance_id })
+    const r = await ensureConversaForCliente({
+      company_id,
+      usuario_id,
+      cliente,
+      whatsapp_instance_id,
+      instanciasPermitidas: permitidasAbrir,
+    })
     if (!r.ok) {
       if (r.codigo === 'SELECIONE_WHATSAPP_INSTANCE') {
         return res.status(400).json({
           error: r.error,
           codigo: r.codigo,
-          whatsapp_instances: r.whatsapp_instances || [],
+          whatsapp_instances: (r.whatsapp_instances || []).filter((i) => atendentePodeVerNumero(permitidasAbrir, i?.id)),
         })
+      }
+      // Instância resolvida automaticamente (padrão/única ativa) fora dos números do usuário.
+      if (r.codigo === 'NUMERO_SEM_ACESSO') {
+        return res.status(403).json({ error: r.error, codigo: r.codigo })
       }
       // Telefone do contato inválido é erro de dado (400 + motivo acionável), não 500:
       // o 500 virava o toast genérico "Erro no servidor" e o atendente ficava sem saída. Doc 39.
@@ -507,6 +530,19 @@ exports.abrirConversaCliente = async (req, res) => {
 
     if (r.criada && io) {
       emitirEventoEmpresaConversa(io, company_id, r.conversa.id, 'nova_conversa', r.conversa)
+    }
+
+    // Conversa JÁ existente em número que a pessoa não vê: não entrega a linha (abrir daria 403).
+    if (
+      !r.criada &&
+      r.conversa &&
+      Object.prototype.hasOwnProperty.call(r.conversa, 'whatsapp_instance_id') &&
+      !atendentePodeVerNumero(permitidasAbrir, r.conversa.whatsapp_instance_id)
+    ) {
+      return res.status(403).json({
+        codigo: 'NUMERO_SEM_ACESSO',
+        error: 'A conversa deste contato está em um número WhatsApp que você não tem acesso.',
+      })
     }
 
     return res.json({ conversa: r.conversa, criada: r.criada })
@@ -559,16 +595,28 @@ exports.criarContato = async (req, res) => {
     // `telefoneRaw === telefoneDigitado` e nada neste fluxo muda.
     const telefoneRaw = corrigirTroncoZeroBR(telefoneDigitado) || telefoneDigitado
 
-    const instanceRes = await resolveWhatsappInstanceForManualAction(company_id, whatsapp_instance_id)
+    // Trava "visibilidade por número" (mesma regra de criarGrupo / abrirConversaCliente).
+    const permitidasContato = await instanciasPermitidasDoUsuario(company_id, usuario_id)
+    let pedidoInstancia = whatsapp_instance_id
+    if ((pedidoInstancia == null || String(pedidoInstancia).trim() === '') && permitidasContato && permitidasContato.size === 1) {
+      pedidoInstancia = [...permitidasContato][0]
+    }
+    const instanceRes = await resolveWhatsappInstanceForManualAction(company_id, pedidoInstancia)
     if (instanceRes.code === 'SELECIONE_WHATSAPP_INSTANCE') {
       return res.status(400).json({
         error: instanceRes.error,
         codigo: instanceRes.code,
-        whatsapp_instances: instanceRes.instances || [],
+        whatsapp_instances: (instanceRes.instances || []).filter((i) => atendentePodeVerNumero(permitidasContato, i?.id)),
       })
     }
     if (instanceRes.error || !instanceRes.instanceId) {
       return res.status(400).json({ error: instanceRes.error || 'Instância WhatsApp indisponível' })
+    }
+    if (!atendentePodeVerNumero(permitidasContato, instanceRes.instanceId)) {
+      return res.status(403).json({
+        codigo: 'NUMERO_SEM_ACESSO',
+        error: 'Você não tem acesso a este número WhatsApp. Escolha um dos seus números.',
+      })
     }
 
     // Bloquear apenas LID e JID de grupo — números internacionais são permitidos como fallback
@@ -742,7 +790,9 @@ exports.bloquearContato = async (req, res) => {
     })
     if (!result?.ok) {
       const httpStatus = Number(result?.httpStatus)
-      const status = [400, 401, 404, 429].includes(httpStatus) ? httpStatus : 502
+      // 401 do PROVEDOR (ex.: Whapi desconectado) não pode chegar como 401 nosso: o frontend
+      // trata 401 como sessão expirada e desloga o atendente. Vira 409, como em criarGrupo.
+      const status = httpStatus === 401 ? 409 : ([400, 404, 429].includes(httpStatus) ? httpStatus : 502)
       return res.status(status).json({
         error: result?.error || 'Não foi possível atualizar o bloqueio no WhatsApp.',
       })

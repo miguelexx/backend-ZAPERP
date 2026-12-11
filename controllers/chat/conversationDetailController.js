@@ -424,10 +424,11 @@ exports.detalharChat = async (req, res) => {
     } catch (replyErr) {
       console.warn('[detalharChat] enriquecer citações:', replyErr?.message || replyErr)
     }
-    // Largura × altura das fotos antigas (sem reply_meta.media_dims) lidas do cabeçalho em /uploads:
-    // a bolha nasce na forma certa e a conversa não "pula" ao abrir. Best-effort.
+    // Largura × altura das fotos/vídeos antigos (sem reply_meta.media_dims) lidas do cabeçalho em
+    // /uploads ou no R2 (espera ≤350ms) e gravadas na linha: a bolha nasce na forma certa e a
+    // conversa não "pula" ao abrir. Best-effort.
     if (!modoLista) try {
-      mensagensFormatadas = await enrichMediaDimsFromUploads(mensagensFormatadas)
+      mensagensFormatadas = await enrichMediaDimsFromUploads(mensagensFormatadas, { company_id, supabase })
     } catch (dimsErr) {
       console.warn('[detalharChat] medidas das fotos:', dimsErr?.message || dimsErr)
     }

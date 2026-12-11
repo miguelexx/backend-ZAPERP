@@ -4,6 +4,7 @@
  */
 
 const { MAX_MEDIA_CAPTION_CHARS } = require('./midiaMensagemHelper')
+const { parseTimestampSemFusoComoUtc } = require('./timestampApiCompat')
 
 const EDIT_WINDOW_MS = 15 * 60 * 1000
 const TEXT_MAX_LEN = 4096
@@ -70,7 +71,9 @@ function parseCriadoEmMs(criadoEm, nowMs = Date.now()) {
   const asNum = Number(s)
   if (Number.isFinite(asNum) && asNum > 1e11) return asNum
   if (Number.isFinite(asNum) && asNum > 1e9 && asNum < 1e11) return asNum * 1000
-  const parsed = Date.parse(s)
+  // `criado_em` vem SEM fuso (gravado em UTC). `Date.parse` cru lia como hora local do servidor:
+  // fora de UTC a janela de 15 min deslocava horas (mesma correção de messageDeletionController).
+  const parsed = parseTimestampSemFusoComoUtc(s)
   if (Number.isFinite(parsed)) return parsed
   return Number.isFinite(nowMs) ? nowMs : Date.now()
 }

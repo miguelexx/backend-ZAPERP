@@ -1766,7 +1766,7 @@ Mensagem"). Intermitente: a mesma empresa gravou o menu certo 17 min antes (conv
 
 **Correção:**
 - Normalizador: `extractSentInteractiveBodyText` (exportado em `_test`) dá o texto do corpo ao
-  eco `from_me` de `type: 'interactive'`. Inbound não muda.
+  eco `from_me` de `type: 'interactive'`. Inbound não muda (até 11/12 — ver "Inbound sem texto legível" no fim).
 - `insertBotBubble`: em 23505 com id rastreável, `completeEchoRowWithBotContent` preenche só o que
   o eco não soube gravar — texto placeholder, `tipo` genérico, `reply_meta` ausente — nunca status
   nem texto real; emite realtime só se mudou algo.
@@ -1838,7 +1838,7 @@ copia a chave canônica (telefone com +55 — sem ele o banco lê como CPF; CPF/
 **Em aberto:** `PUT /chats/pix-config` não exige perfil — qualquer atendente troca a chave Pix da
 empresa. Testes: `pixReserva.test.js`, `pixEnvioController.test.js`, `pixCard.test.js`.
 
-## Largura × altura da mídia na mensagem — `reply_meta.media_dims` (08/12/2026, não deployado)
+## Largura × altura da mídia na mensagem — `reply_meta.media_dims` (08/12 e 11/12/2026, não deployado)
 
 **Problema:** ao entrar numa conversa com fotos a bolha nascia quadrada e só tomava a forma real
 quando o arquivo decodificava (proxy 1,3–2s), já com a conversa à vista — as bolhas em volta
@@ -1853,8 +1853,88 @@ quando o arquivo decodificava (proxy 1,3–2s), já com a conversa à vista — 
 - Envio pelo sistema (`mediaMessageController`): foto/figurinha têm o cabeçalho do arquivo enviado lido.
 - Fotos antigas: `services/chat/presentation/mediaDimsEnrichment.js` lê o cabeçalho do arquivo em
   `/uploads` no `GET /chats/:id` (não no `?lista=1`). Só leitura, ≤80 por página, 128 KB por arquivo,
-  cache em memória por nome. Nunca grava no banco; falha devolve a mensagem como veio.
+  cache em memória por nome; falha devolve a mensagem como veio. (Desde 11/12 também R2/vídeo e grava na linha — abaixo.)
 - `media_dims` NÃO é citação: as rotinas de citação olham `name`/`snippet`/`thumb`/`replyToId`.
 
-**Testes:** `tests/mediaDimsAbertura.test.js`. **Residual:** vídeo antigo, UltraMSG sem arquivo local
-e mídia fora de `/uploads` seguem sem medidas (o frontend desliza a moldura como antes).
+**Testes:** `tests/mediaDimsAbertura.test.js`.
+
+**Atualização 11/12/2026 (não deployado):**
+- `videoDimsFromBuffer` lê o `tkhd` da faixa de vídeo do MP4/MOV (matriz de 90°/270° troca w/h;
+  só acha o `moov` se estiver no trecho lido — vídeo "faststart", o comum no WhatsApp).
+  `mediaDimsFromBuffer`/`mediaDimsFromFile` escolhem pelo tipo. Vídeo enviado pelo sistema também
+  grava `media_dims`.
+- `r2Client.getObjectHead(key, bytes)`: GET com `Range` sobre URL pré-assinada (o Range não entra
+  na assinatura), 2,5s de timeout, nunca lança.
+- `enrichMediaDimsFromUploads(mensagens, { company_id, supabase })` agora cobre `/uploads/<nome>`
+  (arquivo local) **e** `/media/r2/<chave>` (R2 — a empresa 1 tem o arquivo local purgado ~5 min
+  após o espelhamento, então a 1.ª versão não a cobria), foto/figurinha **e vídeo**. A resposta
+  espera no máximo 350ms; o que chegar depois segue em segundo plano. **Grava** o que achou na
+  linha (`reply_meta` merge, `.eq('company_id').eq('id')`, só se ainda não tinha `media_dims`) —
+  cada mensagem paga a leitura uma vez. Falha de rede no R2 não fica em cache.
+- Salvaguardas: só lê chave `media/<company_id do usuário>/…` (formato do `buildStorageKey`) —
+  nunca objeto de outro tenant; no máximo 6 leituras simultâneas no processo; `getObjectHead` lê o
+  corpo em fluxo e corta em 128 KB mesmo se o R2 ignorar o `Range` (não baixa vídeo inteiro); 404
+  vira Buffer vazio e fica lembrado como "sem medidas" (erro de rede não). A gravação é
+  ler-e-mesclar `reply_meta` (não atômica): uma escrita de outro campo de `reply_meta` na MESMA
+  linha nos mesmos milissegundos poderia se perder — janela mínima, aceita. `mensagens` não tem
+  trigger de UPDATE (a gravação não mexe em `ultima_atividade` nem na ordem da lista).
+- **Não validado contra o R2 real:** o GET com `Range` em URL pré-assinada (testado com `fetch`
+  simulado). Conferir após o deploy: abrir conversa antiga da empresa 1 e ver `media_dims` gravado.
+- **Residual:** vídeo com `moov` no fim do arquivo, mídia com link externo, arquivo perdido.
+
+## Inbound sem texto legível era descartado: unknown, robôs de empresa, interativa "jpeg-…" (11/12/2026, não deployado)
+
+**Sintoma (CCAA, 10/12):** a mensagem da Kimberly das 08:16 ("Deixei as provas… no envelope")
+aparecia no celular e não no ZapERP. A das 15:10, que o Miguel achou que tinha sumido, **estava**
+gravada (webhook 18:10:07 UTC, `processed`, linha 1208838).
+
+**Causa:** o Whapi entregou a de 08:16 como `type: "unknown"`, sem corpo — o aparelho vinculado não
+decifrou (é o "Aguardando mensagem" do WhatsApp Web; nem o `chats.patch` de 18:07 trazia o texto).
+O normalizador gerava `body: ''` → `extractMessage` → `'(mídia)'` → `soPlaceholderMidia` no
+`receberZapi` → **descartada**, com `webhook_logs.status = processed`. Auditoria dos `webhook_logs`
+(08–11/12, todas as empresas) achou o mesmo descarte em mais três formatos, todos em conversa 1:1:
+- `list` / `buttons` / `hsm` de empresa (`source: business_api`): texto em `list.body`,
+  `buttons.text`, `hsm.body`, nunca lido. Ex.: o atendente operava o robô da Energisa pelo ZapERP e
+  só via os próprios cliques; a corretora não via "pagamento confirmado" da Mapfre.
+- `interactive` de empresa com cabeçalho de imagem (`interactive: { id: 'jpeg-…', body }`):
+  `extractInteractiveReply` tomava o `id` da mídia como id de resposta → a bolha gravada era
+  `jpeg-6c6d-696869-…` (≥ 20 linhas desde 20/11, empresas 12/14/15/19/20/25/28). Sem `id`, descartada.
+- `system` / `subtype: biz_content_placeholder` (aviso de OTP "só no aparelho principal").
+
+**Correção (`webhookWhapiController`, só inbound; from_me intocado):**
+- `extractInteractiveReply`: sem sub-objeto de resposta e com `body` → `null` (não é resposta).
+  `button_reply` / `list_reply` / `buttons_reply` seguem iguais.
+- `extractBusinessMessageText(m, type)`: corpo (+ cabeçalho de texto em negrito) + opções como
+  linhas `• Opção` (até 12). Rodapé e URLs de botão ficam de fora.
+- `type: 'unknown'` → `TEXTO_MENSAGEM_INDISPONIVEL` (`helpers/inboundPlaceholderTexts.js`):
+  "⏳ Mensagem não pôde ser exibida aqui (o WhatsApp não liberou o conteúdo). Confira no celular."
+- Esses casos viram `type: 'chat'`. Só preenchem quando nada antes produziu texto.
+- `receberZapi` (idempotência): `isTextoPlaceholderInbound` inclui o aviso → se o mesmo
+  `whatsapp_id` voltar com texto real, troca o texto e emite `mensagem_editada` **sem**
+  `editada:true` (a bolha atualiza no lugar; antes só emitia quando chegava URL de mídia).
+- OTP (`one-time passcode`) vira texto em português com 🔒.
+
+**Automação (revisão 11/12):** a mensagem automática de EMPRESA resgatada (lista/botões/hsm/
+interativa/OTP) sai do normalizador com `inboundRoboEmpresa: true`; o `receberZapi` liga
+`skipReopenPorEcoFraco` → grava, conta não lida e emite realtime, mas **não reabre** conversa
+encerrada nem dispara chatbot/triagem Whapi/Smart Status (antes ela era descartada, então nada disso
+acontecia; sem a guarda o nosso robô responderia "Opção inválida"/boas-vindas ao robô deles).
+`unknown` NÃO leva a marca: é cliente real, segue como mensagem comum (reabre, triagem).
+Fora do escopo e inalterado: o texto PURO desses robôs (`type: text`) já dispara triagem hoje.
+`album` (contêiner) e `system` de outros subtipos continuam descartados.
+
+**Validação em produção (11/12):** as 34.457 mensagens `messages.post` do Whapi de 08–11/12 foram
+passadas pelo normalizador antigo (HEAD) e pelo novo + `extractMessage`. Só mudaram: in:list 53,
+in:buttons 53, in:hsm 23, in:interactive 17, in:system 3, in:unknown 2 (1:1) + 18 (grupo). Nenhum
+texto/voz/foto/documento/enviada mudou.
+
+**Não explicado por isto (conferido, não é perda):** Daniella/Natalia (CCAA, 10/12 manhã) — as
+mensagens foram gravadas e respondidas; a conversa sumiu depois por `chats.delete` (exclusão
+sincronizada, doc 34). Foto "PROMOÇÃO RELÂMPAGO" etc. = status/transmissão.
+
+**Testes:** `tests/whapiInboundSemTextoDescartado.test.js` (18, payloads com shape real);
+`tests/receberZapiInboundSemTexto.test.js` (4, ponta a ponta: gravada + chatbot só quando deve);
+`tests/whapiTriageEcoAntesDoInsert.test.js` atualizado (inbound interactive de terceiro agora usa
+o corpo). **Dados antigos:** as linhas `jpeg-…` podem ser reparadas a partir do payload em
+`webhook_logs` (mesmo `whatsapp_id`) — script ainda não feito. A da Kimberly não tem o que
+recuperar: o Whapi nunca recebeu o texto.

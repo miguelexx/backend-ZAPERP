@@ -689,7 +689,9 @@ exports.enviarLigacaoWhatsapp = async (req, res) => {
 
     if (!ok) {
       const status = Number(result?.httpStatus)
-      const httpOut = [400, 401, 402, 403, 404, 409, 422, 503].includes(status) ? status : 422
+      // 401 do PROVEDOR (canal desconectado/token) não pode virar 401 nosso: o frontend trata
+      // qualquer 401 como sessão expirada e desloga o atendente. Vira 409 (mesma regra do Pix).
+      const httpOut = status === 401 ? 409 : ([400, 402, 403, 404, 409, 422, 503].includes(status) ? status : 422)
       return res.status(httpOut).json({
         ok: false,
         error: friendlyLigacaoError(result),
@@ -869,7 +871,8 @@ exports.enviarEnquete = async (req, res) => {
 
     if (!ok && !mappedResult.falhaTransitoria) {
       const status = Number(result?.httpStatus)
-      const httpOut = [400, 401, 403, 404, 409, 422, 429, 503].includes(status) ? status : 422
+      // 401 do provedor ≠ sessão expirada (o frontend desloga em 401): vira 409.
+      const httpOut = status === 401 ? 409 : ([400, 403, 404, 409, 422, 429, 503].includes(status) ? status : 422)
       return res.status(httpOut).json({
         ok: false,
         id: msg.id,
@@ -1148,7 +1151,8 @@ exports.enviarProdutoCatalogo = async (req, res) => {
 
     if (!ok && !mappedResult.falhaTransitoria) {
       const status = Number(result?.httpStatus)
-      const httpOut = [400, 401, 403, 404, 409, 422, 429, 503].includes(status) ? status : 422
+      // 401 do provedor ≠ sessão expirada (o frontend desloga em 401): vira 409.
+      const httpOut = status === 401 ? 409 : ([400, 403, 404, 409, 422, 429, 503].includes(status) ? status : 422)
       return res.status(httpOut).json({
         ok: false,
         id: msg.id,

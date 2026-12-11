@@ -5,6 +5,7 @@ const {
   resolveWhatsappInstanceForManualAction,
   sanitizeWhatsappInstance,
 } = require('./whatsappInstanceService')
+const { atendentePodeVerNumero } = require('./chat/access/usuarioWhatsappInstanceAccessRules')
 
 function safeWhatsappInstanceMeta(instance) {
   const safe = sanitizeWhatsappInstance(instance)
@@ -26,6 +27,8 @@ async function ensureConversaForCliente({
   usuario_id,
   cliente,
   whatsapp_instance_id = null,
+  /** Opcional: Set de instâncias que o usuário pode ver (null/undefined = sem trava por número). */
+  instanciasPermitidas = null,
 }) {
   const telefone = cliente.telefone || ''
   if (!telefone) {
@@ -47,6 +50,18 @@ async function ensureConversaForCliente({
     return {
       ok: false,
       error: instanceRes.error || 'Não foi possível resolver instância WhatsApp',
+      conversa: null,
+      criada: false,
+    }
+  }
+
+  // Trava por número: não cria/localiza conversa num número que o usuário não vê (a instância
+  // pode ter sido resolvida automaticamente — padrão/única ativa — sem pedido explícito).
+  if (instanciasPermitidas && !atendentePodeVerNumero(instanciasPermitidas, instanceRes.instanceId)) {
+    return {
+      ok: false,
+      error: 'Você não tem acesso a este número WhatsApp. Escolha um dos seus números.',
+      codigo: 'NUMERO_SEM_ACESSO',
       conversa: null,
       criada: false,
     }

@@ -45,14 +45,19 @@ describe('Whapi — eco do menu interativo enviado (normalizador)', () => {
     expect(n.interactiveReplyId).toBe('u1')
   })
 
-  test('inbound interactive com body NÃO passa a usar o corpo (só from_me)', () => {
+  // 11/12/2026: inbound interactive de EMPRESA (robô/modelo, sem sub-objeto de resposta) antes
+  // era descartado ou virava "jpeg-…" (id da mídia do cabeçalho). Agora o corpo vira o texto —
+  // ver tests/whapiInboundSemTextoDescartado.test.js. Resposta tocada (button_reply/list_reply)
+  // continua vencendo e não é afetada.
+  test('inbound interactive de terceiro usa o corpo e NÃO vira resposta de menu', () => {
     const { extractSentInteractiveBodyText } = require('../controllers/webhookWhapiController')._test
     expect(extractSentInteractiveBodyText({ interactive: { body: 'x' } })).toBe('x')
     const n = normalize({
       id: 'in-2', from_me: false, type: 'interactive', chat_id: '5534988887777@s.whatsapp.net',
       timestamp: 1795020291, interactive: { body: { text: 'corpo de terceiro' } },
     })
-    expect(n.body).not.toBe('corpo de terceiro')
+    expect(n.body).toBe('corpo de terceiro')
+    expect(n.interactiveReplyId).toBeUndefined()
   })
 })
 

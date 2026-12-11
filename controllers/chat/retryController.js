@@ -108,6 +108,9 @@ async function aplicarResultadoReenvio({ req, company_id, conversa_id, mensagem,
   }
 }
 
+/** Tipos cujo `texto`/`url` é só resumo/apoio visual — não são o conteúdo enviado ao WhatsApp. */
+const TIPOS_SEM_REENVIO_TEXTO = new Set(['contact', 'location', 'poll', 'call', 'product', 'catalog'])
+
 /** Validação comum de rota + carga de mensagem/conversa para os dois tipos de reenvio. */
 async function prepararReenvio(req, res) {
   const company_id = Number(req.user?.company_id)
@@ -186,6 +189,14 @@ exports.reenviarTextoMensagem = async (req, res) => {
 
     const { company_id, conversa_id, mensagem, whatsappInstanceId, telefone } = ctx
 
+    // Contato/localização/enquete/ligação/produto guardam em `texto` só um RESUMO (nome do
+    // contato, "📊 pergunta", "Ligação via WhatsApp"…). Reenviar isso como texto mandava lixo
+    // ao cliente. A reconciliação automática já pula esses tipos; o reenvio manual também.
+    const tipoMsg = String(mensagem.tipo || '').toLowerCase().trim()
+    if (TIPOS_SEM_REENVIO_TEXTO.has(tipoMsg)) {
+      return res.status(400).json({ error: 'Este tipo de mensagem não pode ser reenviado como texto. Envie de novo pelo menu da conversa.', mensagem })
+    }
+
     const texto = String(mensagem.texto || '').trim()
     if (!texto) {
       return res.status(400).json({ error: 'Mensagem sem texto para reenviar', mensagem })
@@ -244,6 +255,11 @@ exports.reenviarMidiaMensagem = async (req, res) => {
     if (!ctx) return
 
     const { company_id, conversa_id, mensagem, whatsappInstanceId, telefone } = ctx
+
+    // Localização guarda a URL do mapa em `url`: reenviar por sendFile mandaria um "arquivo".
+    if (TIPOS_SEM_REENVIO_TEXTO.has(String(mensagem.tipo || '').toLowerCase().trim())) {
+      return res.status(400).json({ error: 'Este tipo de mensagem não pode ser reenviado como arquivo. Envie de novo pelo menu da conversa.', mensagem })
+    }
 
     if (!String(mensagem.url || '').trim()) {
       return res.status(400).json({ error: 'Mensagem sem arquivo para reenviar', mensagem })

@@ -31,7 +31,8 @@ const { resolvePeerPhone } = require('../helpers/conversationKeyHelper')
 const { telefoneParaLog, textoParaLog, nomeParaLog } = require('../helpers/redactLogPII')
 const { whatsappDebugAtivo, logDebug } = require('../helpers/whatsappDebug')
 const { incrementarUnreadParaConversa, emitirParaUsuariosQuePodemVerConversa } = require('./chatController')
-const { emitirMudancaSetorRealtime, setorRealtimeMudou } = require('../services/chat/realtime/chatRealtimeGateway')
+const { emitirMudancaSetorRealtime, setorRealtimeMudou, emitirEventoEmpresaConversa } = require('../services/chat/realtime/chatRealtimeGateway')
+const { isTextoPlaceholderInbound } = require('../helpers/inboundPlaceholderTexts')
 const { normalizarTimestampSemFusoAmbiguoParaApi } = require('../helpers/timestampApiCompat')
 const { scheduleInboundWebPush } = require('../services/webPushDispatchService')
 const {
@@ -1392,6 +1393,11 @@ exports.receberZapi = async (req, res) => {
     // Eco FRACO (padrão de texto sem corroboração recente): a mensagem É persistida (pode ser
     // genuína do cliente), mas não reabre a conversa nem dispara chatbot/boas-vindas.
     let skipReopenPorEcoFraco = false
+    // Mensagem automática de EMPRESA (lista/botões/modelo/interativa/OTP de robô) que o normalizador
+    // Whapi passou a gravar em 11/12/2026 — antes era descartada. Mesmo tratamento do eco fraco:
+    // grava e mostra, mas não reabre conversa encerrada nem dispara chatbot/triagem/ausência
+    // (o robô deles receberia "Opção inválida" / boas-vindas do nosso).
+    if (payload?.inboundRoboEmpresa === true) skipReopenPorEcoFraco = true
     // Reação (emoji) a uma conversa finalizada é só um ACK — não reabre o atendimento.
     const inboundEhReacao = String(type || '').toLowerCase() === 'reaction'
     if (!fromMe && !isGroup && conversa_id && !inboundReentregue) {
@@ -2193,8 +2199,9 @@ exports.receberZapi = async (req, res) => {
         // e o webhook atual traz conteúdo real → atualizar com o texto/mídia corretos.
         // Também: webhook_message_download_media pode chegar DEPOIS com URL da mídia — atualizar mensagem existente sem url.
         const savedTexto = String(existente.texto || '')
-        const isPlaceholder = savedTexto === '(mensagem)' || savedTexto === '(mídia)'
-        const textoReal = texto && texto !== '(mensagem)' && texto !== '(mídia)' ? texto : null
+        // Inclui TEXTO_MENSAGEM_INDISPONIVEL (Whapi unknown): se o texto decifrado vier depois, troca.
+        const isPlaceholder = isTextoPlaceholderInbound(savedTexto)
+        const textoReal = texto && !isTextoPlaceholderInbound(texto) ? texto : null
         const hasMediaToUpdate = (imageUrl || documentUrl || audioUrl || videoUrl || stickerUrl) && !String(existente.url || '').trim()
         const shouldUpdate = (isPlaceholder && textoReal) || hasMediaToUpdate
         if (shouldUpdate) {
@@ -2235,6 +2242,25 @@ exports.receberZapi = async (req, res) => {
                 }
                 io2.to(rooms).emit(io2.EVENTS?.NOVA_MENSAGEM || 'nova_mensagem', emitPayload)
                 // Sem Web Push: o webhook que criou a linha já notificou o celular.
+              } else if (upFields.texto && req.app?.get('io')) {
+                // Só o TEXTO mudou (placeholder → conteúdo real): a bolha já está na tela e
+                // nova_mensagem seria descartado como duplicata. mensagem_editada troca o texto
+                // no lugar (sem o selo "editada", que o front só liga com editada:true).
+                try {
+                  emitirEventoEmpresaConversa(
+                    req.app.get('io'),
+                    company_id,
+                    conversa_id,
+                    req.app.get('io').EVENTS?.MENSAGEM_EDITADA || 'mensagem_editada',
+                    {
+                      id: Number(existente.id),
+                      conversa_id: Number(conversa_id),
+                      company_id: Number(company_id),
+                      texto: upFields.texto,
+                      conteudo: upFields.texto,
+                    }
+                  )
+                } catch (_) {}
               }
             } catch (_) {
               mensagemSalva = existente

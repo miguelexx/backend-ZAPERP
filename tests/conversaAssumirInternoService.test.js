@@ -24,6 +24,11 @@ jest.mock('../services/chat/access/conversationVisibilityService', () => ({
   encerrarCoAtendimentoDaConversa: jest.fn().mockResolvedValue(0),
 }))
 
+// Trava por número: sem marcação (null) por padrão — não consome a sequência de supabase.from.
+jest.mock('../services/chat/access/usuarioWhatsappInstanceAccess', () => ({
+  instanciasPermitidasDoUsuario: jest.fn().mockResolvedValue(null),
+}))
+
 const supabase = require('../config/supabase')
 const { executarAssumirConversa } = require('../services/conversaAssumirInternoService')
 const { encerrarCoAtendimentoDaConversa } = require('../services/chat/access/conversationVisibilityService')
@@ -251,5 +256,47 @@ describe('executarAssumirConversa — co-atendimento é por atendimento', () => 
     const result = await executarAssumirConversa({ company_id: 10, conversa_id: 77, user_id: 4, perfil: 'atendente' })
     expect(result).toMatchObject({ ok: false, status: 409 })
     expect(encerrarCoAtendimentoDaConversa).not.toHaveBeenCalled()
+  })
+})
+
+describe('executarAssumirConversa — auditoria dez/2026', () => {
+  beforeEach(() => jest.clearAllMocks())
+  const { instanciasPermitidasDoUsuario } = require('../services/chat/access/usuarioWhatsappInstanceAccess')
+  const { registrarAtendimento } = require('../services/atendimentosRegistroService')
+  const ABERTA = { ...CONV_FECHADA, status_atendimento: 'aberta', atendente_id: null, whatsapp_instance_id: 2 }
+
+  test('atendente travado em outro número não assume (403, nada gravado)', async () => {
+    instanciasPermitidasDoUsuario.mockResolvedValueOnce(new Set([1]))
+    supabase.from.mockReturnValueOnce(mockChain({ data: ABERTA, error: null }))
+    const result = await executarAssumirConversa({ company_id: 10, conversa_id: 77, user_id: 4, perfil: 'atendente' })
+    expect(result).toMatchObject({ ok: false, status: 403 })
+    expect(supabase.from).toHaveBeenCalledTimes(1)
+  })
+
+  test('atendente travado no MESMO número assume normalmente', async () => {
+    instanciasPermitidasDoUsuario.mockResolvedValueOnce(new Set([2]))
+    supabase.from
+      .mockReturnValueOnce(mockChain({ data: ABERTA, error: null }))
+      .mockReturnValueOnce(mockChain({ data: { limite_chats_por_atendente: 0 }, error: null }))
+      .mockReturnValueOnce(mockChain({ data: { ...ABERTA, atendente_id: 4, status_atendimento: 'em_atendimento' }, error: null }))
+    const result = await executarAssumirConversa({ company_id: 10, conversa_id: 77, user_id: 4, perfil: 'atendente' })
+    expect(result.ok).toBe(true)
+  })
+
+  test('conversa inexistente devolve 404 (não 500)', async () => {
+    supabase.from.mockReturnValueOnce(mockChain({ data: null, error: null }))
+    const result = await executarAssumirConversa({ company_id: 10, conversa_id: 999, user_id: 4, perfil: 'atendente' })
+    expect(result).toMatchObject({ ok: false, status: 404 })
+  })
+
+  test('falha no histórico depois de assumir não vira erro (conversa já está gravada)', async () => {
+    registrarAtendimento.mockResolvedValueOnce({ error: { message: 'boom' }, atendimento: null })
+    supabase.from
+      .mockReturnValueOnce(mockChain({ data: ABERTA, error: null }))
+      .mockReturnValueOnce(mockChain({ data: { limite_chats_por_atendente: 0 }, error: null }))
+      .mockReturnValueOnce(mockChain({ data: { ...ABERTA, atendente_id: 4, status_atendimento: 'em_atendimento' }, error: null }))
+    const result = await executarAssumirConversa({ company_id: 10, conversa_id: 77, user_id: 4, perfil: 'atendente' })
+    expect(result).toMatchObject({ ok: true, status: 200, atendimento: null })
+    expect(result.conversa).toMatchObject({ atendente_id: 4 })
   })
 })

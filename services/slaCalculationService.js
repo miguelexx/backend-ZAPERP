@@ -20,6 +20,9 @@ const { empresaModoSimplesAtivo } = require('../helpers/empresaModoSimplesFlag')
 
 const SAO_PAULO_TZ = 'America/Sao_Paulo'
 const PAGE_SIZE = 1000
+/** Teto de conversas analisadas por cálculo de SLA (mais recentes primeiro). Default 1000 = mesma
+ * carga máxima de antes (cada conversa puxa o histórico inteiro de mensagens); subir com cautela. */
+const SLA_MAX_CONVERSAS = Math.max(PAGE_SIZE, Number(process.env.SLA_MAX_CONVERSAS) || 1000)
 const OPEN_STATUSES = new Set(['aberta', 'em_atendimento', 'aguardando_cliente'])
 
 const WEEKDAY_NAMES = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado']
@@ -698,20 +701,39 @@ async function buildSlaAnalytics(company_id, query = {}, opts = {}) {
     contarBot: slaConfig.sla_contar_bot_como_resposta,
   }
 
-  let conversasQuery = supabase
-    .from('conversas')
-    .select('id, telefone, status_atendimento, criado_em, atendente_id, departamento_id, reaberta_falta_interacao_em, modo_simples_aguardando, clientes!conversas_cliente_fk ( nome )')
-    .eq('company_id', company_id)
-
-  if (atendenteId) conversasQuery = conversasQuery.eq('atendente_id', atendenteId)
-  if (departamentoId) conversasQuery = conversasQuery.eq('departamento_id', departamentoId)
-  if (statusAtendimento) conversasQuery = conversasQuery.eq('status_atendimento', statusAtendimento)
-  if (range.toIso) conversasQuery = conversasQuery.lte('criado_em', range.toIso)
-
-  const { data: conversasRows, error: conversasError } = await conversasQuery
-  if (conversasError) throw conversasError
-
-  const conversas = Array.isArray(conversasRows) ? conversasRows : []
+  // Antes: um único SELECT sem ordem nem paginação → o PostgREST devolvia no máximo 1000
+  // conversas (as mais ANTIGAS, ordem física) e empresas com mais que isso viam SLA%/tempos
+  // nulos ou errados no período atual. Agora: só conversas com atividade no período (toda
+  // métrica exige mensagem do cliente dentro do período, e mensagem atualiza ultima_atividade),
+  // mais recentes primeiro, paginadas até um teto defensivo (período "desde sempre" do overview).
+  const buildConversasQuery = () => {
+    let q = supabase
+      .from('conversas')
+      .select('id, telefone, status_atendimento, criado_em, atendente_id, departamento_id, reaberta_falta_interacao_em, modo_simples_aguardando, clientes!conversas_cliente_fk ( nome )')
+      .eq('company_id', company_id)
+    if (atendenteId) q = q.eq('atendente_id', atendenteId)
+    if (departamentoId) q = q.eq('departamento_id', departamentoId)
+    if (statusAtendimento) q = q.eq('status_atendimento', statusAtendimento)
+    if (range.toIso) q = q.lte('criado_em', range.toIso)
+    if (range.fromIso) q = q.or(`ultima_atividade.gte."${range.fromIso}",ultima_atividade.is.null`)
+    return q
+      .order('ultima_atividade', { ascending: false, nullsFirst: false })
+      .order('id', { ascending: false })
+  }
+  const conversas = []
+  let amostraTruncada = false
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data: pageRows, error: conversasError } = await buildConversasQuery().range(from, from + PAGE_SIZE - 1)
+    if (conversasError) throw conversasError
+    const rows = Array.isArray(pageRows) ? pageRows : []
+    conversas.push(...rows)
+    if (rows.length < PAGE_SIZE) break
+    if (conversas.length >= SLA_MAX_CONVERSAS) {
+      amostraTruncada = true
+      console.warn(`[sla] company ${company_id}: ${SLA_MAX_CONVERSAS}+ conversas no período — análise limitada às mais recentes (SLA_MAX_CONVERSAS).`)
+      break
+    }
+  }
   const conversaById = new Map(conversas.map((c) => [String(c.id), c]))
   const mensagens = await fetchMensagensForConversas(company_id, conversas.map((c) => c.id))
 
@@ -917,6 +939,7 @@ async function buildSlaAnalytics(company_id, query = {}, opts = {}) {
   return {
     periodo: range,
     dia_filtro: diaFiltro,
+    amostra_truncada: amostraTruncada,
     limite_min: slaConfig.sla_minutos_sem_resposta,
     meta_percentual: slaConfig.sla_meta_percentual,
     config: {

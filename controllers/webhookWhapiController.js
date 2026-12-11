@@ -25,6 +25,7 @@ const {
   buildPollOptionIdMap,
 } = require('../helpers/pollVoteResolve')
 const { emitirEventoEmpresaConversa } = require('../services/chat/realtime/chatRealtimeGateway')
+const { TEXTO_MENSAGEM_INDISPONIVEL } = require('../helpers/inboundPlaceholderTexts')
 
 /**
  * Guarda anti-histórico do Whapi.
@@ -470,6 +471,13 @@ function extractInteractiveReply(m) {
   const src = m.reply || m.interactive || null
   if (!src || typeof src !== 'object') return null
   const r = src.buttons_reply || src.button_reply || src.list_reply || src.selected_button || src
+  // Mensagem interativa de EMPRESA (robô/modelo: `interactive: { id: 'jpeg-…', body, buttons }`)
+  // não é resposta: sem sub-objeto de resposta e com `body`, o `id` é o da MÍDIA do cabeçalho.
+  // Antes isso virava o texto da bolha ("jpeg-6c6d-696869-…"). O corpo é lido por
+  // extractBusinessMessageText.
+  if (r === src && src.body != null && r.title == null && r.selected_display_text == null && r.text == null) {
+    return null
+  }
   const id = r?.id ?? r?.selected_id ?? r?.selectedRowId ?? src.id ?? null
   const title = r?.title ?? r?.selected_display_text ?? r?.text ?? null
   const description = r?.description ?? null
@@ -498,6 +506,60 @@ function extractSentInteractiveBodyText(m) {
     return ''
   }
   return pick(src.body) || pick(src.header) || ''
+}
+
+/**
+ * Texto de mensagem RECEBIDA de uma empresa (robô / modelo aprovado — `source: business_api`):
+ * lista (`list`), botões (`buttons`), modelo (`hsm`) e interativa com corpo (`interactive`).
+ * O texto vem em `list.body` / `buttons.text` / `hsm.body` / `interactive.body`, que o
+ * normalizador não lia: virava '(mídia)' e era DESCARTADA. Ex.: atendente operando o robô
+ * da Energisa pelo ZapERP via os próprios cliques ("Baixar arquivo da fatura") mas nunca o
+ * menu que o robô mandou; corretora não via "Seu pagamento foi confirmado" da Mapfre.
+ * As opções viram linhas "• Opção" para o atendente saber o que o robô ofereceu.
+ * Só inbound (o eco from_me dos NOSSOS menus segue pelo caminho de sempre).
+ */
+function extractBusinessMessageText(m, type) {
+  if (!m || typeof m !== 'object') return ''
+  const src = m[type]
+  if (!src || typeof src !== 'object') return ''
+  const pick = (part) => {
+    if (part == null) return ''
+    if (typeof part === 'string') return part.trim()
+    if (typeof part === 'object' && typeof part.text === 'string') return part.text.trim()
+    return ''
+  }
+  let corpo = ''
+  const opcoes = []
+  if (type === 'list') {
+    corpo = pick(src.body)
+    for (const sec of Array.isArray(src.sections) ? src.sections : []) {
+      for (const row of Array.isArray(sec?.rows) ? sec.rows : []) {
+        const t = pick(row?.title)
+        if (t) opcoes.push(t)
+      }
+    }
+  } else if (type === 'buttons') {
+    corpo = pick(src.text) || pick(src.body)
+  } else if (type === 'hsm' || type === 'interactive') {
+    corpo = pick(src.body)
+  } else {
+    return ''
+  }
+  if (type !== 'list') {
+    for (const b of Array.isArray(src.buttons) ? src.buttons : []) {
+      const t = pick(b?.text) || pick(b?.title)
+      if (t) opcoes.push(t)
+    }
+  }
+  const header = (src.header && typeof src.header === 'object' && String(src.header.type || '') === 'text')
+    ? pick(src.header.text)
+    : (typeof src.header === 'string' ? src.header.trim() : '')
+  const partes = []
+  if (header) partes.push(`*${header}*`)
+  if (corpo) partes.push(corpo)
+  const linhas = [...new Set(opcoes)].slice(0, 12).map((o) => `• ${o}`)
+  if (linhas.length) partes.push(linhas.join('\n'))
+  return partes.join('\n\n').trim()
 }
 
 /**
@@ -1125,7 +1187,7 @@ function normalizeWhapiMessageToInternal(m, ctx = {}) {
 
   // Texto: { text: { body } }; link_preview; resposta interativa; voto de enquete; caption em mídia.
   // Edição: prioriza extractWhapiEditedTexto (type=edit / action.edit / edited:true).
-  const textBody = String(
+  let textBody = String(
     (isEdit && extractWhapiEditedTexto(m))
     || (m.text && (m.text.body ?? m.text))
     || (type === 'link_preview' && (m.link_preview?.body || m.link_preview?.title))
@@ -1142,6 +1204,31 @@ function normalizeWhapiMessageToInternal(m, ctx = {}) {
     || ''
   )
   if (adMeta && adFallback && textBody === adFallback) adMeta.texto_sintetico = true
+
+  // Inbound que chegava SEM texto e era descartado como '(mídia)' (ver extractBusinessMessageText
+  // e TEXTO_MENSAGEM_INDISPONIVEL). Só preenche quando nada acima produziu texto.
+  let inboundFallbackText = ''
+  // Mensagem AUTOMÁTICA de empresa (robô/modelo/OTP) resgatada aqui: o receberZapi grava e mostra,
+  // mas não reabre conversa encerrada nem dispara triagem/ausência (antes era descartada, então
+  // nada disso acontecia — e responder robô com robô só gera ping-pong). Ver inboundRoboEmpresa.
+  let inboundRoboEmpresa = false
+  if (!fromMe && !textBody) {
+    if (type === 'list' || type === 'buttons' || type === 'hsm' || type === 'interactive') {
+      inboundFallbackText = extractBusinessMessageText(m, type)
+      inboundRoboEmpresa = Boolean(inboundFallbackText)
+    } else if (type === 'unknown') {
+      // Cliente REAL cuja mensagem não foi decifrada: segue como mensagem comum (reabre/triagem).
+      inboundFallbackText = TEXTO_MENSAGEM_INDISPONIVEL
+    } else if (type === 'system' && String(m.subtype || '') === 'biz_content_placeholder') {
+      // "Você recebeu um código de uso único… só no aparelho principal" (OTP de empresa).
+      const sysBody = String(m.system?.body || '').trim()
+      inboundFallbackText = /one-time passcode/i.test(sysBody)
+        ? '🔒 Você recebeu um código de uso único. Por segurança, ele só aparece no WhatsApp do celular principal.'
+        : (sysBody ? `🔒 ${sysBody}` : '')
+      inboundRoboEmpresa = Boolean(inboundFallbackText)
+    }
+  }
+  if (inboundFallbackText) textBody = inboundFallbackText
 
   // Mídia por tipo (Fase B faz o download; aqui já mapeamos a URL para não perder o link).
   // GIF (`type: gif`) e vídeo-recado circular (`type: short`, PTV) são MP4 no Whapi: sem este
@@ -1220,6 +1307,7 @@ function normalizeWhapiMessageToInternal(m, ctx = {}) {
     : (type === 'ptt' || type === 'voice') ? 'audio'
     : (type === 'text' || type === 'link_preview' || type === 'edit' || isEdit) ? 'chat'
     : (type === 'reply' || type === 'interactive') ? 'chat'
+    : inboundFallbackText ? 'chat'
     : isPollVote ? 'chat'
     : (type === 'poll') ? 'poll'
     : (type === 'live_location') ? 'location'
@@ -1292,6 +1380,7 @@ function normalizeWhapiMessageToInternal(m, ctx = {}) {
     ...(linkPreviewMeta ? { linkPreviewMeta } : {}),
     ...(adMeta ? { adMeta } : {}),
     ...(mediaDims ? { mediaDims } : {}),
+    ...(inboundRoboEmpresa ? { inboundRoboEmpresa: true } : {}),
     isEdit,
   }
 }
@@ -1738,6 +1827,7 @@ exports._test = {
   extractWhapiEditedTexto,
   extractInteractiveReply,
   extractSentInteractiveBodyText,
+  extractBusinessMessageText,
   extractPollVote,
   normalizeWhapiPresence,
   resolvePollVoteLabels,

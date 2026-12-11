@@ -1474,6 +1474,7 @@ function sortConversationsBySearchRelevance(conversas, prioritySet) {
 
 module.exports = {
   getCanonicalPhone,
+  canonicalBrWhatsappForStorage,
   getCanonicalPhoneAnyIntl,
   getOrCreateCliente,
   findOrCreateConversation,

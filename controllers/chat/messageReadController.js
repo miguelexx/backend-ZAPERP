@@ -161,12 +161,15 @@ exports.buscarMensagensConversa = async (req, res) => {
 
     if (error) { console.error('[chatController]', error?.message); return res.status(500).json({ error: 'Erro interno' }) }
 
-    let dbRows = Array.isArray(rows)
-      ? rows.filter((m) => !isMensagemLegadaMovimentacaoInterna(m))
-      : []
-    const hasMoreRaw = dbRows.length > limit
-    dbRows = dbRows.slice(0, limit)
-    const cursorRow = dbRows.length > 0 ? dbRows[dbRows.length - 1] : null
+    // has_more e cursor saem das linhas CRUAS (limit+1 do banco), e só depois se filtram as
+    // movimentações legadas. Filtrar antes fazia uma busca por nome de atendente ("Maria", que
+    // casa "Maria assumiu…") cair abaixo de limit+1 e responder has_more=false com resultados
+    // mais antigos ainda no banco (o detalhe da conversa já faz assim — ver conversationDetail).
+    const rawRows = Array.isArray(rows) ? rows : []
+    const hasMoreRaw = rawRows.length > limit
+    const pageRaw = rawRows.slice(0, limit)
+    const cursorRow = pageRaw.length > 0 ? pageRaw[pageRaw.length - 1] : null
+    let dbRows = pageRaw.filter((m) => !isMensagemLegadaMovimentacaoInterna(m))
 
     try {
       const { data: ocultas, error: errOcultas } = await supabase

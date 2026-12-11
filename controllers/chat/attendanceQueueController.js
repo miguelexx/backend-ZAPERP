@@ -9,6 +9,8 @@ const { registrarAtendimento } = require('../../services/atendimentosRegistroSer
 const { resetAlertaSemRespostaAoAssumirReaberta } = require('../../services/atendimentoSemRespostaService')
 const { clearReabertaFaltaInteracao } = require('../../helpers/reabertaFaltaInteracaoHelper')
 const { emitirConversaAtualizada, emitirLock, emitirMovimentacaoInternaAtendimento } = require('../../services/chat/realtime/chatRealtimeGateway')
+const { instanciasPermitidasDoUsuario } = require('../../services/chat/access/usuarioWhatsappInstanceAccess')
+const { aplicarFiltroNumerosPermitidos } = require('../../services/chat/access/usuarioWhatsappInstanceAccessRules')
 
 exports.listarAtendimentos = async (req, res) => {
   try {
@@ -116,6 +118,11 @@ exports.puxarChatFila = async (req, res) => {
       }
     }
 
+    // Trava por número WhatsApp (mesmo gate da lista/detalhe): sem isto o "Puxar" entregava a
+    // conversa mais antiga de QUALQUER número — ela ficava atribuída e abrir dava 403.
+    const permitidas = await instanciasPermitidasDoUsuario(company_id, user_id)
+    query = aplicarFiltroNumerosPermitidos(query, permitidas)
+
     const { data: conversa, error } = await query.maybeSingle()
 
     if (error) { console.error('[chatController]', error?.message); return res.status(500).json({ error: 'Erro interno' }) }
@@ -176,7 +183,8 @@ exports.puxarChatFila = async (req, res) => {
       para_usuario_id: user_id, // ✅ corrigido
       observacao: 'Puxou da fila'
     })
-    if (resultAt.error) { console.error('[chatController]', resultAt.error?.message); return res.status(500).json({ error: 'Erro interno' }) }
+    // A conversa JÁ foi puxada no banco: 500 aqui deixava a tela sem responsável e sem realtime.
+    if (resultAt.error) { console.error('[puxarChatFila] registrarAtendimento:', resultAt.error?.message) }
 
     const io = req.app.get('io')
     if (io) {

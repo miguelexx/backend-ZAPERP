@@ -25,7 +25,7 @@ const {
   emitirEventoEmpresaConversa,
   emitirConversaAtualizada,
 } = require('../../services/chat/realtime/chatRealtimeGateway')
-const { assertPodeEnviarMensagem } = require('../../services/chat/access/conversationPolicy')
+const { assertPodeEnviarMensagem, assertPermissaoConversa } = require('../../services/chat/access/conversationPolicy')
 const {
   resolveConversationWhatsappInstance,
   resolveTelefoneFromLidSiblingConversation,
@@ -516,6 +516,25 @@ exports.encaminharMensagem = async (req, res) => {
     const notasInternas = orderedIds.filter((id) => isInternalNoteRow(byId.get(id)))
     if (notasInternas.length > 0) {
       return res.status(400).json({ error: 'Notas internas não podem ser encaminhadas (não existem no WhatsApp)' })
+    }
+
+    // Acesso à conversa de ORIGEM: o select acima só garantia a empresa. Sem isto, um atendente
+    // encaminhava (e assim lia) mensagens de conversas de outro setor/número ou assumidas por
+    // outro atendente só enumerando ids. assertPermissaoConversa já aplica setor, número, grupo e
+    // "assumida por outro" com as exceções certas (quem transferiu, participante, encerrada) —
+    // não duplicar a regra aqui (uma cópia sem a exceção de transferência bloqueava quem transferiu).
+    const origemIds = [...new Set((mensagensRows || []).map((m) => Number(m.conversa_id)).filter((n) => Number.isFinite(n) && n > 0))]
+    for (const origemId of origemIds) {
+      const permOrigem = await assertPermissaoConversa({
+        company_id,
+        conversa_id: origemId,
+        user_id,
+        role: req.user?.perfil,
+        user_dep_ids: req.user?.departamento_ids,
+      })
+      if (!permOrigem.ok) {
+        return res.status(permOrigem.status === 500 ? 500 : 404).json({ error: 'Mensagem(ns) não encontrada(s)' })
+      }
     }
 
     // Buscar conversa de destino

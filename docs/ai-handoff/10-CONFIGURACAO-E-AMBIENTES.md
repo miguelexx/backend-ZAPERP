@@ -40,6 +40,8 @@ SaaS Whapi: `WHAPI_PARTNER_TOKEN` (e de preferência `WHAPI_PARTNER_PROJECT_ID`)
 
 `EMPRESA_MODO_SIMPLES_CACHE_TTL_MS` (default `30000`), `FINANCEIRO_SETOR_CACHE_TTL_MS` (`60000`), `ALERTA_SEM_RESPOSTA_CACHE_TTL_MS` (`30000`), `COLABORADORES_ENCAMINHAR_CACHE_TTL_MS` (`60000`): validade dos caches por `company_id` (`helpers/shortTtlCache.js`) das quatro leituras de configuração que rodavam em todo `GET /chats` / `GET /chats/:id` — flag `empresas.atendimento_modo_simples`, ids dos setores "Financeiro", `ia_config.config.alerta_sem_resposta` e `usuarios` ativos para encaminhar. Os mutadores da própria API invalidam na hora (Configurações > Empresa, setores, alerta sem resposta / `PUT /ia/config`, usuários); o TTL só cobre escritas feitas por fora (SQL Editor). Ver [41 §7](41-REFETCH-POR-MENSAGEM-MODO-LEVE-2026-11-10.md).
 
+`SLA_MAX_CONVERSAS` (default `1000`, mínimo `1000`): teto de conversas que o motor de SLA (`services/slaCalculationService.js`) analisa por cálculo — só as com atividade no período, mais recentes primeiro. Ao atingir, o resultado vem com `amostra_truncada: true` e loga `[sla]`. Antes era um teto implícito de 1000 (as mais antigas). Subir com cautela: cada conversa carrega o histórico inteiro de mensagens (e a aba SLA calcula 2× por causa da tendência). Ver [46](46-AUDITORIA-FLUXOS-COTIDIANOS-2026-12.md).
+
 `AUTO_REFRESH_MINUTES` existia para injetar `location.reload()` no HTML do SPA. **Removido em 2026-09-17**: apagava o texto do composer. A variável no `.env` da VPS, se ainda estiver definida, é ignorada. Ver [18 §28](18-ANTI-PADROES-E-ARMADILHAS.md).
 
 ## Desenvolvimento e produção

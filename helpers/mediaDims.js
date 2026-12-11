@@ -109,6 +109,65 @@ function imageDimsFromBuffer(buf) {
   return null
 }
 
+/**
+ * `{ w, h }` de um MP4/MOV pelo `tkhd` da faixa de vídeo (largura/altura de exibição, 16.16), com a
+ * matriz de rotação de 90°/270° (vídeo gravado em pé) trocando largura e altura. Só acha o `moov`
+ * se ele estiver no trecho lido — vídeo "faststart" (o comum no WhatsApp); senão null.
+ */
+function videoDimsFromBuffer(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : null
+  if (!b || b.length < 16) return null
+  const boxes = (start, end, cb) => {
+    let o = start
+    while (o + 8 <= end) {
+      let size = readU32BE(b, o)
+      const type = b.toString('latin1', o + 4, o + 8)
+      let header = 8
+      if (size === 1) {
+        if (o + 16 > end) return
+        size = readU32BE(b, o + 8) * 2 ** 32 + readU32BE(b, o + 12)
+        header = 16
+      } else if (size === 0) size = end - o
+      if (size < header) return
+      if (cb(type, o + header, Math.min(end, o + size)) === false) return
+      o += size
+    }
+  }
+  if (b.toString('latin1', 4, 8) !== 'ftyp') return null
+  let achado = null
+  boxes(0, b.length, (type, s, e) => {
+    if (type !== 'moov') return true
+    boxes(s, e, (t2, s2, e2) => {
+      if (t2 !== 'trak') return true
+      boxes(s2, e2, (t3, s3) => {
+        if (t3 !== 'tkhd') return true
+        const v = b[s3]
+        const m = s3 + (v === 1 ? 52 : 40)
+        if (m + 44 > b.length) return false
+        const w = readU32BE(b, m + 36) / 65536
+        const h = readU32BE(b, m + 40) / 65536
+        if (w > 0 && h > 0) {
+          const a = b.readInt32BE(m)
+          const bb = b.readInt32BE(m + 4)
+          const gira = a === 0 && Math.abs(bb) === 65536
+          achado = gira ? dimsValidas(h, w) : dimsValidas(w, h)
+        }
+        return false
+      })
+      return !achado
+    })
+    return false
+  })
+  return achado
+}
+
+/** Foto/figurinha pelo cabeçalho de imagem; vídeo pelo MP4. */
+function mediaDimsFromBuffer(buf, tipo) {
+  const t = String(tipo || '').toLowerCase()
+  if (t === 'video' || t === 'vídeo') return videoDimsFromBuffer(buf)
+  return imageDimsFromBuffer(buf)
+}
+
 /** Lê só o começo do arquivo (EXIF + SOF cabem folgados em 256 KB). Nunca lança. */
 function imageDimsFromFile(filePath, maxBytes = 256 * 1024) {
   if (!filePath) return null
@@ -125,6 +184,22 @@ function imageDimsFromFile(filePath, maxBytes = 256 * 1024) {
   }
 }
 
+/** Igual a imageDimsFromFile, escolhendo o leitor pelo tipo (vídeo → MP4). Nunca lança. */
+function mediaDimsFromFile(filePath, tipo, maxBytes = 256 * 1024) {
+  if (!filePath) return null
+  let fd = null
+  try {
+    fd = fs.openSync(filePath, 'r')
+    const buf = Buffer.alloc(maxBytes)
+    const n = fs.readSync(fd, buf, 0, maxBytes, 0)
+    return mediaDimsFromBuffer(buf.subarray(0, n), tipo)
+  } catch (_) {
+    return null
+  } finally {
+    if (fd != null) { try { fs.closeSync(fd) } catch (_) { /* ignore */ } }
+  }
+}
+
 /** Devolve o reply_meta com `media_dims` (merge; não apaga citação/outros campos). */
 function withMediaDims(replyMeta, dims) {
   const d = dims && dimsValidas(dims.w, dims.h)
@@ -133,4 +208,4 @@ function withMediaDims(replyMeta, dims) {
   return { ...base, media_dims: d }
 }
 
-module.exports = { dimsFromWhapiMedia, imageDimsFromBuffer, imageDimsFromFile, withMediaDims }
+module.exports = { dimsFromWhapiMedia, imageDimsFromBuffer, videoDimsFromBuffer, mediaDimsFromBuffer, imageDimsFromFile, mediaDimsFromFile, withMediaDims }

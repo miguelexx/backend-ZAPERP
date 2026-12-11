@@ -664,6 +664,14 @@ exports.listarConversas = async (req, res) => {
       data_fim,
       separarMensagensDisparadasEmpresa,
       isFinanceiro: isFinanceiroUser,
+      // Mesmo contexto do GET /chats/counts (chatListCountsService.buildCountsContext). Sem estes
+      // campos o total do cabeçalho (X-Total-Count) dava 0 na aba Campanhas e em "Aguardando
+      // atendente" do modo simples, e ignorava o filtro por número WhatsApp.
+      filtroWhatsappInstanceId,
+      moduloCampanhasAtivo,
+      atendimentoModoSimplesEmpresa,
+      grupoUnreadIdsAguardando,
+      unreadMap,
     }
     const listFilterOverrides = overridesFromListQuery(req.query)
     const totalCountPromise =

@@ -248,8 +248,54 @@ async function headObject(key) {
   }
 }
 
+/**
+ * Primeiros `bytes` do objeto (GET com Range sobre URL pré-assinada; o Range não entra na
+ * assinatura). Usado para ler só o cabeçalho de foto/vídeo (largura × altura) sem baixar o arquivo.
+ * Lê o corpo em fluxo e corta em `bytes` — se o servidor ignorar o Range e mandar o arquivo todo
+ * (200), não baixa um vídeo inteiro. Devolve Buffer; Buffer vazio quando o objeto não existe (404,
+ * resposta definitiva — quem chama pode lembrar); null em erro/timeout (vale tentar de novo).
+ * Nunca lança.
+ */
+async function getObjectHead(key, bytes = 131072, timeoutMs = 2500) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const url = presignGetUrl(key, 300)
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Range: `bytes=0-${Math.max(0, bytes - 1)}` },
+      signal: controller.signal,
+    })
+    if (res.status === 404) {
+      try { await res.body?.cancel() } catch (_) { /* ignore */ }
+      return Buffer.alloc(0)
+    }
+    if (!(res.status === 206 || res.status === 200) || !res.body) {
+      try { await res.body?.cancel() } catch (_) { /* ignore */ }
+      return null
+    }
+    const reader = res.body.getReader()
+    const partes = []
+    let total = 0
+    while (total < bytes) {
+      const { done, value } = await reader.read()
+      if (done) break
+      partes.push(Buffer.from(value))
+      total += value.length
+    }
+    try { await reader.cancel() } catch (_) { /* ignore */ }
+    const buf = Buffer.concat(partes)
+    return buf.length > bytes ? buf.subarray(0, bytes) : buf
+  } catch (_) {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 module.exports = {
   putObject,
+  getObjectHead,
   deleteObject,
   headObject,
   presignGetUrl,

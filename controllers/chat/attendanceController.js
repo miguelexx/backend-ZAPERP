@@ -368,6 +368,29 @@ exports.reabrirChat = async (req, res) => {
       return res.status(400).json({ error: 'Grupos são apenas visuais. Não é possível reabrir conversa de grupo.' })
     }
 
+    // Só se reabre o que está ENCERRADO. O "lock" do UPDATE abaixo compara com o status que
+    // acabou de ser lido, então sem esta guarda o 2.º clique em "Reabrir" (tela defasada, outra
+    // pessoa já reabriu) passava e tomava a conversa de quem está atendendo — e quem só podia
+    // VER uma conversa aberta conseguia puxá-la para si, pulando o limite de chats.
+    if (!isClosedAttendanceStatus(perm.conv?.status_atendimento)) {
+      if (perm.conv?.atendente_id != null && Number(perm.conv.atendente_id) === Number(user_id)) {
+        // Retry/duplo clique de quem já reabriu: idempotente, devolve a linha atual.
+        const { data: atualRow } = await supabase
+          .from('conversas')
+          .select('*')
+          .eq('company_id', company_id)
+          .eq('id', conversa_id)
+          .maybeSingle()
+        return res.json({ ok: true, conversa: atualRow || perm.conv, ja_reaberta: true })
+      }
+      // Reaberta sem atendente (ex.: o cliente mandou mensagem): não "reabre" de novo — o caminho
+      // certo é Assumir (respeita limite de chats/setor). Mensagem honesta para a tela defasada.
+      if (perm.conv?.atendente_id == null) {
+        return res.status(409).json({ error: 'Esta conversa já está aberta, aguardando atendimento. Use "Assumir".' })
+      }
+      return res.status(409).json({ error: 'Esta conversa já foi reaberta por outra pessoa' })
+    }
+
     // Reabrir já assume automaticamente para quem clicou — sem setor (fila geral / visível a todos).
     const assumidaEm = new Date().toISOString()
     await resetAlertaSemRespostaAoAssumirReaberta(company_id, conversa_id, assumidaEm, {
@@ -714,6 +737,19 @@ exports.transferirChat = async (req, res) => {
 
     if (!targetUser) {
       return res.status(400).json({ error: 'Usuário de destino não encontrado ou inativo' })
+    }
+
+    // Conversa encerrada não se transfere (o botão nem aparece): o UPDATE abaixo a punha em
+    // "em_atendimento" sem limpar finalização/pagamento e sem registrar "reabriu" (doc 32 §3.1).
+    if (isClosedAttendanceStatus(perm.conv?.status_atendimento)) {
+      return res.status(409).json({ error: 'Esta conversa já foi finalizada. Reabra antes de transferir.' })
+    }
+
+    // Trava por número WhatsApp: mesmo gate de adicionarAtendenteConversa. Transferir para quem
+    // não vê o número "dava certo" (200), mas a pessoa recebia 403 na própria conversa.
+    const mapaNumerosTransfer = await carregarMapaAcessoNumeros(company_id)
+    if (!usuarioVeNumeroDaConversa(mapaNumerosTransfer, targetUser.id, perm.conv?.whatsapp_instance_id)) {
+      return res.status(409).json({ error: 'Este atendente não tem acesso ao número WhatsApp desta conversa.' })
     }
 
     // LOCK REAL: só transfere se o atendente atual ainda for o mesmo observado na checagem de permissão

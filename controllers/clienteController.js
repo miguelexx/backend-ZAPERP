@@ -11,7 +11,7 @@
  */
 const supabase = require('../config/supabase');
 const { getDisplayName } = require('../helpers/contactEnrichment');
-const { getCanonicalPhone, getCanonicalPhoneAnyIntl, getOrCreateCliente } = require('../helpers/conversationSync');
+const { getCanonicalPhone, getCanonicalPhoneAnyIntl, getOrCreateCliente, canonicalBrWhatsappForStorage } = require('../helpers/conversationSync');
 const { corrigirTroncoZeroBR } = require('../helpers/phoneHelper');
 const { ensureConversaForCliente } = require('../services/conversaAbrirClienteService');
 const { executarAssumirConversa } = require('../services/conversaAssumirInternoService');
@@ -572,7 +572,49 @@ exports.atualizarCliente = async (req, res) => {
     return res.status(400).json({ erro: 'Telefone não pode ser vazio' });
   }
 
+  const clienteIdNum = Number(id)
+  if (!Number.isFinite(clienteIdNum) || clienteIdNum <= 0) {
+    return res.status(400).json({ erro: 'ID de cliente inválido' });
+  }
+
   try {
+    // Telefone: o formulário de Contatos SEMPRE reenvia o telefone (mesmo sem mudar).
+    // Antes ia cru para o banco — "(34) 99999-9999" ficava gravado com máscara e o inbound
+    // (que casa pelo número canônico) não achava mais o contato → nascia um duplicado.
+    // Agora: número igual ao atual (mesmos dígitos) → não mexe (preserva legado 12/13 díg);
+    // número novo → mesma normalização do cadastro (criarCliente / getOrCreateCliente).
+    let telefoneParaGravar
+    if (telefone !== undefined) {
+      const telefoneDigitado = String(telefone).trim()
+      const { data: atual, error: atualErr } = await supabase
+        .from('clientes')
+        .select('id, telefone')
+        .eq('id', clienteIdNum)
+        .eq('company_id', cid)
+        .maybeSingle()
+      if (atualErr) throw atualErr
+      if (!atual) {
+        return res.status(404).json({ erro: 'Cliente não encontrado' });
+      }
+      const soDigitos = (v) => String(v || '').replace(/\D/g, '')
+      const atualStr = String(atual.telefone || '').trim()
+      const inalterado =
+        telefoneDigitado === atualStr ||
+        (soDigitos(telefoneDigitado) !== '' && soDigitos(telefoneDigitado) === soDigitos(atualStr))
+      if (!inalterado) {
+        const telefoneRaw = corrigirTroncoZeroBR(telefoneDigitado) || telefoneDigitado
+        const canonicoBR = getCanonicalPhone(telefoneRaw)
+        const ehGrupoOuLid = canonicoBR.startsWith('lid:') || canonicoBR.endsWith('@g.us')
+        const normalizado = ehGrupoOuLid
+          ? ''
+          : (canonicoBR ? canonicalBrWhatsappForStorage(canonicoBR) : getCanonicalPhoneAnyIntl(telefoneRaw))
+        if (!normalizado) {
+          return res.status(400).json(erroTelefoneCliente('TELEFONE_INVALIDO'));
+        }
+        telefoneParaGravar = normalizado
+      }
+    }
+
     let payloadUpdate = {
         ...(nome !== undefined && {
           nome,
@@ -584,13 +626,13 @@ exports.atualizarCliente = async (req, res) => {
         ...(email !== undefined && { email: email ? String(email).trim() : null }),
         ...(empresa !== undefined && { empresa: empresa ? String(empresa).trim() : null }),
         ...(foto_perfil !== undefined && { foto_perfil: foto_perfil ? String(foto_perfil).trim() : null }),
-        ...(telefone !== undefined && { telefone: String(telefone).trim() }),
+        ...(telefoneParaGravar !== undefined && { telefone: telefoneParaGravar }),
         atualizado_em: new Date().toISOString(),
       }
     let q = supabase
       .from('clientes')
       .update(payloadUpdate)
-      .eq('id', Number(id))
+      .eq('id', clienteIdNum)
       .eq('company_id', cid)
       .select()
     let { data, error } = await q.maybeSingle();
@@ -599,7 +641,7 @@ exports.atualizarCliente = async (req, res) => {
       const retry = await supabase
         .from('clientes')
         .update(payloadUpdate)
-        .eq('id', Number(id))
+        .eq('id', clienteIdNum)
         .eq('company_id', cid)
         .select()
         .maybeSingle()
@@ -647,7 +689,15 @@ exports.apagarTodosClientes = async (req, res) => {
 
   try {
     // 1) Desvincula conversas (cliente_id nullable — não pode deletar, só anular)
-    await supabase.from('conversas').update({ cliente_id: null }).eq('company_id', cid).neq('cliente_id', null);
+    // `.neq('cliente_id', null)` vira `cliente_id=neq.null` (comparação com NULL → nenhuma
+    // linha / erro de cast) e o erro era ignorado: as conversas ficavam presas ao cliente e o
+    // DELETE abaixo falhava na FK. IS NOT NULL é o filtro correto; erro aqui aborta.
+    const { error: errDesvincular } = await supabase
+      .from('conversas')
+      .update({ cliente_id: null })
+      .eq('company_id', cid)
+      .not('cliente_id', 'is', null);
+    if (errDesvincular) throw errDesvincular;
 
     // 2) Remove tabelas filhas com FK para clientes (empresa isolada por company_id)
     const tabelasFilhas = ['cliente_nomes_vinculados', 'cliente_tags', 'contato_opt_in', 'contato_opt_out'];

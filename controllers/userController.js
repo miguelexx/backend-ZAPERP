@@ -206,6 +206,45 @@ async function findLoginUserByEmail(emailParaBusca, companyId) {
   return { data: null, error: lastMissingColumnError }
 }
 
+/**
+ * Mantém só setores que existem NESTA empresa (a FK usuario_departamentos → departamentos(id)
+ * não olha empresa: um id de outro tenant era aceito em silêncio).
+ */
+async function filtrarDepartamentosDaEmpresa(company_id, depIds) {
+  if (!Array.isArray(depIds) || depIds.length === 0) return depIds
+  const { data, error } = await supabase
+    .from('departamentos')
+    .select('id')
+    .eq('company_id', company_id)
+    .in('id', depIds)
+  if (error) return depIds // leitura falhou: não bloqueia o cadastro (comportamento anterior)
+  const validos = new Set((data || []).map((r) => Number(r.id)))
+  return depIds.filter((id) => validos.has(Number(id)))
+}
+
+/**
+ * true quando a mudança tiraria o ÚLTIMO admin ativo da empresa (rebaixar ou desativar).
+ * Sem admin ativo ninguém mais gerencia usuários/permissões — só mexendo direto no banco.
+ */
+async function deixariaEmpresaSemAdmin(company_id, usuario_id) {
+  const { data: alvo } = await supabase
+    .from('usuarios')
+    .select('id, perfil, ativo')
+    .eq('company_id', company_id)
+    .eq('id', usuario_id)
+    .maybeSingle()
+  if (!alvo || String(alvo.perfil || '').toLowerCase() !== 'admin' || alvo.ativo === false) return false
+  const { count, error } = await supabase
+    .from('usuarios')
+    .select('id', { count: 'exact', head: true })
+    .eq('company_id', company_id)
+    .eq('perfil', 'admin')
+    .or('ativo.is.null,ativo.eq.true') // login só barra ativo === false; null conta como ativo
+    .neq('id', alvo.id)
+  if (error || typeof count !== 'number') return false // na dúvida, não bloqueia
+  return count === 0
+}
+
 /** POST /usuarios — criar usuário (admin) */
 exports.criar = async (req, res) => {
   try {
@@ -218,7 +257,10 @@ exports.criar = async (req, res) => {
     if (!PERFIS_VALIDOS.includes(perfilNorm)) {
       return res.status(400).json({ error: `perfil deve ser: ${PERFIS_VALIDOS.join(', ')}` })
     }
-    const depIds = [...new Set((Array.isArray(departamento_ids) ? departamento_ids : (departamento_id != null ? [departamento_id] : [])).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0))]
+    const depIds = await filtrarDepartamentosDaEmpresa(
+      company_id,
+      [...new Set((Array.isArray(departamento_ids) ? departamento_ids : (departamento_id != null ? [departamento_id] : [])).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0))]
+    )
     const primeiroDep = depIds.length > 0 ? depIds[0] : null
     const hash = await bcrypt.hash(senha, 10)
     const { data, error } = await supabase
@@ -234,7 +276,14 @@ exports.criar = async (req, res) => {
       })
       .select('id, nome, email, perfil, ativo, departamento_id')
       .single()
-    if (error) { console.error('[userController]', error?.message); return res.status(500).json({ error: 'Erro interno' }) }
+    if (error) {
+      console.error('[userController]', error?.message)
+      // Mesma resposta do PUT: e-mail repetido não é "Erro interno".
+      if (String(error?.code) === '23505' || /duplicate|unique/i.test(String(error?.message))) {
+        return res.status(422).json({ error: 'Já existe um usuário com este email.' })
+      }
+      return res.status(500).json({ error: 'Erro interno' })
+    }
     if (data?.id && depIds.length > 0) {
       await supabase.from('usuario_departamentos').insert(
         depIds.map((depId) => ({ usuario_id: data.id, departamento_id: Number(depId), company_id }))
@@ -268,11 +317,17 @@ exports.atualizar = async (req, res) => {
       ? (Array.isArray(departamento_ids) ? departamento_ids : (departamento_ids != null ? [departamento_ids] : []))
       : (departamento_id !== undefined ? (departamento_id != null ? [departamento_id] : []) : undefined)
     if (depIds !== undefined) depIds = [...new Set(depIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0))]
+    if (depIds !== undefined) depIds = await filtrarDepartamentosDaEmpresa(company_id, depIds)
     if (depIds !== undefined) {
       update.departamento_id = depIds.length > 0 ? depIds[0] : null
     }
     if (ativo !== undefined) update.ativo = !!ativo
     if (typeof mostrar_nome_ao_cliente === 'boolean') update.mostrar_nome_ao_cliente = mostrar_nome_ao_cliente
+
+    const tiraAdmin = (update.perfil !== undefined && update.perfil !== 'admin') || update.ativo === false
+    if (tiraAdmin && await deixariaEmpresaSemAdmin(company_id, id)) {
+      return res.status(422).json({ error: 'Este é o único administrador ativo da empresa. Promova outro usuário a administrador antes.' })
+    }
 
     const { data, error } = await supabase
       .from('usuarios')
@@ -379,6 +434,9 @@ exports.excluir = async (req, res) => {
       .eq('company_id', company_id)
       .single()
     if (!usuario) return res.status(404).json({ error: 'Usuário não encontrado' })
+    if (await deixariaEmpresaSemAdmin(company_id, id)) {
+      return res.status(422).json({ error: 'Este é o único administrador ativo da empresa. Promova outro usuário a administrador antes.' })
+    }
     const { error } = await supabase
       .from('usuarios')
       .update({ ativo: false })

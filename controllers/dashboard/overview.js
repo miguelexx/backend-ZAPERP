@@ -1,4 +1,11 @@
 const supabase = require('../../config/supabase')
+const { parseTimestampSemFusoComoUtc } = require('../../helpers/timestampApiCompat')
+
+const HORA_SP_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Sao_Paulo',
+  hour: '2-digit',
+  hourCycle: 'h23',
+})
 const slaCalculationService = require('../../services/slaCalculationService')
 const supervisaoService = require('../../services/supervisaoService')
 const { empresaModoSimplesAtivo } = require('../../helpers/empresaModoSimplesFlag')
@@ -282,8 +289,14 @@ async function overview(req, res) {
     =============================== */
     const porHoraMap = {}
 
+    // `conversas.criado_em` é timestamp SEM fuso gravado em UTC. `new Date(x).getHours()` lia a
+    // hora UTC (≈ +3h em relação a Brasília) em qualquer fuso de servidor. Agora: interpreta como
+    // UTC e extrai a hora em America/Sao_Paulo (mesma base do motor de SLA).
     conversas.forEach(c => {
-      const hora = new Date(c.criado_em).getHours()
+      const ms = parseTimestampSemFusoComoUtc(c.criado_em)
+      if (!Number.isFinite(ms)) return
+      const hora = Number(HORA_SP_FORMATTER.formatToParts(new Date(ms)).find((p) => p.type === 'hour')?.value)
+      if (!Number.isInteger(hora) || hora < 0 || hora > 23) return
       porHoraMap[hora] = (porHoraMap[hora] || 0) + 1
     })
 

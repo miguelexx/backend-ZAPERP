@@ -118,5 +118,40 @@ describe('Lock otimista: transferirChat e reabrirChat', () => {
       expect(res.status).toHaveBeenCalledWith(409)
       expect(res.json).toHaveBeenCalledWith({ error: 'Esta conversa já foi reaberta por outra pessoa' })
     })
+
+    test('conversa já aberta com OUTRA pessoa: 409 sem UPDATE (não toma o atendimento)', async () => {
+      chain.maybeSingle.mockResolvedValue({
+        data: { ...convFinalizada, status_atendimento: 'em_atendimento', atendente_id: 9 },
+        error: null,
+      })
+      const res = buildRes()
+      await reabrirChat(buildReq(), res)
+      expect(chain.update).not.toHaveBeenCalled()
+      expect(res.status).toHaveBeenCalledWith(409)
+    })
+
+    test('duplo clique de quem já reabriu: 200 idempotente sem UPDATE', async () => {
+      chain.maybeSingle.mockResolvedValue({
+        data: { ...convFinalizada, status_atendimento: 'em_atendimento', atendente_id: 2 },
+        error: null,
+      })
+      const res = buildRes()
+      await reabrirChat(buildReq(), res)
+      expect(chain.update).not.toHaveBeenCalled()
+      expect(res.status).not.toHaveBeenCalledWith(409)
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true, ja_reaberta: true }))
+    })
+  })
+
+  describe('transferirChat — conversa encerrada', () => {
+    test('409 sem UPDATE: transferir não reabre conversa finalizada', async () => {
+      chain.maybeSingle
+        .mockResolvedValueOnce({ data: { id: 10, atendente_id: 3, status_atendimento: 'fechada', tipo: null, telefone: '5534999999999', departamento_id: null }, error: null })
+        .mockResolvedValueOnce({ data: { id: 5, nome: 'Fulano', ativo: true, departamento_id: null }, error: null })
+      const res = buildRes()
+      await transferirChat(buildReq({ body: { para_usuario_id: 5 } }), res)
+      expect(chain.update).not.toHaveBeenCalled()
+      expect(res.status).toHaveBeenCalledWith(409)
+    })
   })
 })

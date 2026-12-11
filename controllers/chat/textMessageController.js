@@ -403,7 +403,11 @@ exports.enviarMensagemChat = async (req, res) => {
             companyId: company_id,
             conversaId: conversa_id,
             whatsappInstanceId: whatsappInstanceId || undefined,
+            phoneId: phoneId || undefined,
             replyMessageId: replyMessageId || undefined,
+            // Mesmo referenceId do texto: sem ele, num timeout depois do UltraMSG aceitar, a
+            // reconciliação procurava `crm-{id}`, não achava e REENVIAVA o link (duplicado).
+            referenceId: `crm-${msg.id}`,
             sendOrigin: 'atendimento_humano',
           })
         } else {
